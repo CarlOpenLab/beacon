@@ -109,12 +109,15 @@ func (w *window) frameOf() windowFrame {
 }
 
 var (
-	// iconMinimize, iconMaximize and iconRestore are the glyphs the controls
-	// show, on Lucide's 24-unit grid like the rest of the chrome.
+	// The controls are Lucide's own window glyphs, unrestyled: minus for
+	// minimize, maximize-2 for maximize and minimize-2 for restore — diagonal
+	// outward and inward arrows so maximize and restore read clearly at 16px —
+	// with x for close. Drawn on the 24-unit grid like the rest of the chrome.
 	iconMinimize = lucide(`<path d="M5 12h14"/>`)
-	iconMaximize = lucide(`<rect width="14" height="14" x="5" y="5" rx="2"/>`)
-	iconRestore  = lucide(`<rect width="10" height="10" x="9" y="9" rx="1.5"/>` +
-		`<path d="M6 15H5.5A1.5 1.5 0 0 1 4 13.5v-8A1.5 1.5 0 0 1 5.5 4h8A1.5 1.5 0 0 1 15 5.5V6"/>`)
+	iconMaximize = lucide(`<path d="M15 3h6v6"/><path d="m21 3-7 7"/>` +
+		`<path d="m3 21 7-7"/><path d="M9 21H3v-6"/>`)
+	iconRestore = lucide(`<path d="m14 10 7-7"/><path d="M20 10h-6V4"/>` +
+		`<path d="m3 21 7-7"/><path d="M4 14h6v6"/>`)
 )
 
 // windowControls draws the window's own controls, and only on Windows and Linux:
@@ -177,8 +180,9 @@ func windowButtonControls(c *ui.Context, pal *uitokens.Palette, frame windowFram
 		locales.WindowClose(), true, false, frame.Close)
 }
 
-// windowButton is one of the window's buttons on Windows and Linux: a quiet
-// glyph that gets a wash under the pointer, and the close one a red face.
+// windowButton is one of the window's buttons on Windows and Linux: a glyph in
+// the chrome's ink that gets a wash under the pointer, and the close one a red
+// face.
 func windowButton(c *ui.Context, pal *uitokens.Palette, key string, icon *ui.SVG,
 	label string, dangerous, maximize bool, run func()) {
 	b := ui.ButtonBase(c).Key(key).Size(windowButtonW, windowButtonH).
@@ -191,17 +195,15 @@ func windowButton(c *ui.Context, pal *uitokens.Palette, key string, icon *ui.SVG
 	} else {
 		b.Tooltip(label)
 	}
-	col := pal.TextMuted
+	col := pal.Text
 	switch {
 	case dangerous && (b.Hovered() || b.Pressed()):
 		b.Background(pal.Danger)
 		col = ui.RGB(255, 255, 255)
 	case b.Pressed():
 		b.Background(pal.RowHover.Alpha(0.16))
-		col = pal.Text
 	case b.Hovered():
 		b.Background(pal.RowHover)
-		col = pal.Text
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(16, 16).TextColor(col)

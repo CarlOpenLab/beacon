@@ -30,8 +30,8 @@ OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 These Lucide icons are derived from the Feather project, and the ones Beacon
 draws are covered by the MIT notice below: check, chevron-right, database,
-info, monitor, moon, plus, search, server, sidebar, sun, terminal, x, zoom-in,
-zoom-out.
+info, maximize-2, minimize-2, minus, monitor, moon, plus, search, server,
+sidebar, sun, terminal, x, zoom-in, zoom-out.
 
 The MIT License (MIT)
 
