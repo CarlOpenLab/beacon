@@ -20,12 +20,15 @@ func TestRingMatchesTheStream(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	limits := []int{1, 2, 3, 7, 64, 1000, 4096, 1 << 20}
 
-	for i := range 400 {
+	// Enough shapes to cover the boundaries; the largest limit is a megabyte,
+	// and six ReadFrom copies per write, so hundreds of rounds turn the race
+	// job into minutes of pure copying without finding anything new.
+	for i := range 80 {
 		limit := limits[r.IntN(len(limits))]
 		ring := NewRing(limit)
 		var stream []byte
 
-		for range 120 {
+		for range 40 {
 			var n int
 			switch r.IntN(10) {
 			case 0:
