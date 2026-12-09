@@ -146,10 +146,24 @@ func TestAutoReopenOpensTheSavedShellsUnderTheirIDs(t *testing.T) {
 	}
 	w := newWindow(f, settings.Open(settingsDir), testShell(), sessionsDir)
 
+	// The tabs appear before the machine's list answers; the reopen is only
+	// finished when the summaries say the shells are live. Waiting for the
+	// tabs alone reads a list that still has them as offers.
 	drainFor(t, w, func() bool {
-		return w.tabOf(machineLocal, "s1") != nil && w.tabOf(machineLocal, "s2") != nil
+		if w.split == nil {
+			return false
+		}
+		for _, id := range []string{"s1", "s2"} {
+			if w.tabOf(machineLocal, id) == nil {
+				return false
+			}
+			sum, ok := w.summaryOf(machineLocal, id)
+			if !ok || !sum.Alive || sum.Recoverable {
+				return false
+			}
+		}
+		return true
 	})
-	drainFor(t, w, func() bool { return w.split != nil })
 
 	if n := liveCount(f); n != 2 {
 		t.Fatalf("the start opened %d shells, want the two the layout named", n)
