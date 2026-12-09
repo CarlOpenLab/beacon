@@ -88,6 +88,21 @@ type window struct {
 	// the hub's list stays oldest-first for everybody else.
 	sessionOrder map[string][]string
 
+	// savedLayout is the arrangement the last run left, read from the settings
+	// when the window is made. treeDone says which of its split trees have been
+	// put back; a tree waits until every pane it names has a tab again, because
+	// a restart leaves rows to reopen rather than shells. layoutDirty is what
+	// asks for the arrangement to be written down, and layoutSavedAt is when it
+	// was last written. See layout.go.
+	savedLayout   *settings.Layout
+	treeDone      []bool
+	layoutActive  bool
+	layoutDirty   bool
+	layoutSavedAt time.Time
+	// autoReopened says the saved shells have been asked for, once, so a later
+	// list does not open a second round of them.
+	autoReopened bool
+
 	// rowDrag is the row being dragged in the sidebar, and the place it would
 	// land: the list is drawn with the row already there, leaving a gap the
 	// other rows make room for, as a sortable list does. It is cleared the
@@ -268,6 +283,10 @@ func newWindow(f *fleet, store *settings.Store, shell, cwd string) *window {
 		sessionOrder: store.Get().SessionOrder,
 		hidden:       hiddenSet(store.Get().HiddenMachines),
 		machineIcons: store.Get().MachineIcons,
+		savedLayout:  store.Get().Layout,
+	}
+	if w.savedLayout != nil {
+		w.treeDone = make([]bool, len(w.savedLayout.Trees))
 	}
 	// The window is a client of its own hub from the moment it opens, so every
 	// shell it shows — including one a browser took over — arrives as frames
@@ -797,6 +816,10 @@ func (w *window) view(c *ui.Context) {
 		// while one of them is open, as the system's do.
 		w.windowControls(c)
 	})
+	// The arrangement is written from the frame, after the frame that changed
+	// it has drawn: a divider drag owns the pointer and the tabs, and the write
+	// waits for the hand to stop. See layout.go.
+	w.flushLayout(c)
 }
 
 // loseMachine is what happens when this window's link to a machine is gone for
@@ -1407,6 +1430,57 @@ func (w *window) startTabOn(machine string) *tab {
 	return tb
 }
 
+// reopenSession asks a machine for a shell where a finished one stood. The
+// daemon kept the shape of the shell a restart took — its id, its directory,
+// its name — and the create names that id, so the row and the tab go on naming
+// one shell instead of a second identity appearing beside the old one.
+//
+// The tab is opened waiting for a name, the way a new tab is: the create answers
+// with the id it was given, and adopting that id is one tab watching one shell.
+// Opening it under the old id would attach to a session that does not exist yet,
+// which the hub answers as "no live session" and the pane as a blank rectangle.
+func (w *window) reopenSession(machine, sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	if tb := w.tabOf(machine, sessionID); tb != nil {
+		w.selectTab(tb)
+		return
+	}
+	sum, ok := w.summaryOf(machine, sessionID)
+	if !ok || !sum.Recoverable {
+		diag.Warnf("term", "reopen refused: no recoverable row machine=%s session=%s", machine, sessionID)
+		return
+	}
+	if !w.machineOnline(machine) {
+		w.linkNote = locales.AppMachineOffline(w.machineName(machine))
+		w.setNotice(w.linkNote)
+		w.invalidate()
+		diag.Infof("term", "session not reopened: machine offline machine=%s session=%s", machine, sessionID)
+		return
+	}
+	l := w.linkTo(machine)
+	if l == nil {
+		w.linkNote = w.noLinkReason(machine)
+		w.setNotice(w.linkNote)
+		return
+	}
+	tb := w.openTab(machine, "")
+	if tb == nil {
+		w.linkNote = w.noLinkReason(machine)
+		w.setNotice(w.linkNote)
+		return
+	}
+	w.linkNote = ""
+	// What the row was showing, set on the waiting tab so the pane is named
+	// while the shell starts; the hub keeps the same title on the session.
+	tb.setTitle(sum.Title)
+	tb.cwd = sum.Cwd
+	cols, rows := w.currentTermSize()
+	l.createAs(sum.SessionID, sum.Title, cols, rows, sum.Cwd, sum.Shell, "")
+	diag.Infof("term", "reopen machine=%s session=%s cwd=%q shell=%q", machine, sum.SessionID, sum.Cwd, sum.Shell)
+}
+
 // followOn is what a new shell on machine opens beside: the session to follow
 // and the directory to fall back to when that session cannot be asked where it
 // stands — a machine that does not answer, or a session on its way out. The far
@@ -1582,6 +1656,13 @@ func (w *window) reconcile(live []protocol.Summary) {
 		// would — its workspace with it.
 		w.showAfterTabsChanged(on)
 	}
+	// The shells the last layout names are asked for when the setting says so,
+	// before the arrangement is read: a reopen is a create whose answer names
+	// the same id, so the tab it makes lands in the place the layout has.
+	w.autoReopen()
+	// The last run's arrangement is put back as far as the shells in this list
+	// allow: its strip order now, its trees when their panes are all here.
+	w.restoreLayout()
 }
 
 // nextOrdinal finds the lowest unused 1-based index for tabs on the given machine.
@@ -1651,6 +1732,7 @@ func (w *window) openTab(machine, sessionID string) *tab {
 	// attach sent, attached, first bytes, or a dropped frame — belongs to it.
 	diag.Infof("term", "tab open machine=%s session=%s wired=%t", machine, sessionID, l.online())
 	w.watchTab(tb, l, machine, sessionID)
+	w.noteLayout()
 	return tb
 }
 
@@ -1980,6 +2062,7 @@ func (w *window) removeTab(tb *tab) {
 	delete(w.tabs, key)
 	w.order = dropKey(w.order, key)
 	w.showAfterTabsChanged(on)
+	w.noteLayout()
 }
 
 // hasTab reports whether a tab is still on the strip.
@@ -2194,10 +2277,14 @@ func (h tabHandlers) Created(id string) {
 		}
 		tb.bind(id)
 		if tb.held() {
-			// The view's size, which syncSize reads off the conn: the
-			// screen may still be the size the shell had a moment ago.
+			// The view's size, which syncSize reads off the conn: the screen may
+			// still be the size the shell had a moment ago.
 			h.conn.syncSize(0, 0)
 		}
+		// A shell that just came back may complete a split the last run left,
+		// and a named tab is one the arrangement can now write down.
+		w.noteLayout()
+		w.restoreLayout()
 		w.invalidate()
 	})
 }

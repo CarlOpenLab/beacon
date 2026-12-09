@@ -392,7 +392,20 @@ export class Fleet {
     this.send({ t: CT.list })
   }
 
-  create(opts: { cols: number; rows: number; cwd?: string; shell?: string; title?: string; from?: string }): void {
+  /**
+   * Start a shell. sessionId names the shell when it is one the machine is
+   * offering back — a row left by a restart — so the shell comes back under the
+   * id the tab, the split and any saved layout already name.
+   */
+  create(opts: {
+    cols: number
+    rows: number
+    cwd?: string
+    shell?: string
+    title?: string
+    from?: string
+    sessionId?: string
+  }): void {
     this.send({ t: CT.create, ...opts })
   }
 

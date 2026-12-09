@@ -102,7 +102,19 @@ type fleet struct {
 
 // newFleet builds the hub and starts the goroutine that keeps it reaping idle
 // sessions for the life of ctx.
+//
+// The shells are not written down here: a fleet built by a test must not touch a
+// real machine's memory of its last run, and which file holds that memory is a
+// decision the process that owns the app makes. newFleetKeepingSessions is that
+// door.
 func newFleet(ctx context.Context, log *log.Logger) *fleet {
+	return newFleetKeepingSessions(ctx, log, "")
+}
+
+// newFleetKeepingSessions builds the fleet whose shells are written down in
+// sessionsFile, so a start after a restart can offer them back. Empty writes
+// nothing down.
+func newFleetKeepingSessions(ctx context.Context, log *log.Logger, sessionsFile string) *fleet {
 	hostname, _ := os.Hostname()
 	host := protocol.Host{
 		Hostname: hostname,
@@ -110,7 +122,12 @@ func newFleet(ctx context.Context, log *log.Logger) *fleet {
 		Arch:     runtime.GOARCH,
 		Version:  versionOf(),
 	}
-	h := hub.New(hub.Options{Host: host})
+	h := hub.New(hub.Options{
+		Host: host,
+		// The window's shells are written down beside tfd's but not in the same
+		// file: two hubs on one host must not each offer back the other's rows.
+		SessionsFile: sessionsFile,
+	})
 	go h.Run(ctx)
 	return &fleet{ctx: ctx, hub: h, log: log, addr: loopback, host: host}
 }

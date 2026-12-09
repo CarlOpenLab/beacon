@@ -91,6 +91,13 @@ export interface Summary {
   cols: number
   rows: number
   alive: boolean
+  /**
+   * A row that is not a running shell but one this machine had: the daemon
+   * restarted, the process did not survive, and the row remembers where it
+   * stood so a client can open another shell there under the same id. Cwd,
+   * title, shell and the size are the saved shape.
+   */
+  recoverable?: boolean
   cursor: number
   controller?: string
   viewers?: string[]
@@ -107,6 +114,11 @@ export interface Summary {
   message?: string
   /** What a waiting program wants: permission, question, auth. */
   kind?: string
+  /**
+   * The stable program identifier the winning 7501 record belongs to, such as
+   * "cargo" or "terraform". An identifier for grouping, not a label.
+   */
+  app?: string
   /** 0-100 while working, -1 when there is no progress to report. */
   progress?: number
   /** When the state began, in Unix milliseconds. */

@@ -96,6 +96,7 @@ func main() {
 		IdleTimeout:    *idle,
 		WebDir:         *webDir,
 		ControlOff:     !*allowControl,
+		SessionsFile:   filepath.Join(settings.Dir(), "sessions.json"),
 	})
 	if err != nil {
 		log.Fatalf("tfd: %v", err)

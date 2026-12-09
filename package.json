@@ -16,6 +16,7 @@
     "dev:desktop": "pnpm run build:web && go run ./cmd/tfdesktop -web-dir internal/web/dist",
     "test": "go test ./...",
     "acceptance": "pnpm run build:daemon && node scripts/acceptance.mjs",
+    "acceptance:restore": "pnpm run build:daemon && node scripts/restore-acceptance.mjs",
     "acceptance:relay": "pnpm run build:daemon && pnpm run build:relay && node scripts/relay-acceptance.mjs",
     "check": "go vet ./... && pnpm --dir web run typecheck",
     "acceptance:relay-browser": "pnpm run build:daemon && pnpm run build:relay && node scripts/relay-browser.mjs",

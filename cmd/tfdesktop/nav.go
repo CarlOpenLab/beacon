@@ -65,7 +65,12 @@ type sessionEntry struct {
 	// shell offers 关闭 instead — its tab is still holding the last output, and
 	// closing it is the only thing left to do with the row.
 	alive bool
-	pick  func()
+	// recoverable is a row the machine remembers rather than one it is running:
+	// the shell a restart took, offered back in the directory it stood in. It is
+	// not alive, so it offers no 结束; picking it asks the machine for a shell
+	// under the same id instead of attaching to one that no longer exists.
+	recoverable bool
+	pick        func()
 	// end kills the process behind this shell, for every client. It is the row's
 	// own action, separate from picking the row and from closing the tab.
 	end func()
@@ -89,10 +94,13 @@ type sessionEntry struct {
 	// What the shell is doing, as the daemon last said: the five states, whether
 	// the user has looked at it since, what the program said about it, and when
 	// the state began. The zero value is a shell the list has not described.
-	status   string
-	unread   bool
-	message  string
-	kind     string
+	status  string
+	unread  bool
+	message string
+	kind    string
+	// app is the stable program identifier the winning 7501 record belongs to,
+	// shown in the tooltip: an identifier for grouping, not a label.
+	app      string
 	progress int
 	since    int64
 }
@@ -102,6 +110,8 @@ type sessionEntry struct {
 func (e sessionEntry) withSummary(sum protocol.Summary) sessionEntry {
 	e.status, e.unread, e.message, e.kind, e.progress, e.since =
 		sum.Status, sum.Unread, sum.Message, sum.Kind, sum.Progress, sum.Since
+	e.app = sum.App
+	e.recoverable = sum.Recoverable
 	return e.withFacts(sum)
 }
 
@@ -441,7 +451,7 @@ func (w *window) entriesFor(machine string) []sessionEntry {
 		// a tab when picked, so the roster is the same on every client and the
 		// count stops depending on which machine is asking.
 		for _, s := range w.live {
-			if !s.Alive || listed[s.SessionID] {
+			if listed[s.SessionID] || (!s.Alive && !s.Recoverable) {
 				continue
 			}
 			summary := s
@@ -455,16 +465,21 @@ func (w *window) entriesFor(machine string) []sessionEntry {
 			if name == "" {
 				name = locales.TabById(summary.SessionID)
 			}
-			out = append(out, sessionEntry{
+			entry := sessionEntry{
 				machine: machineLocal,
 				session: summary.SessionID,
 				label:   name,
 				meta:    fmt.Sprintf("%dx%d", summary.Cols, summary.Rows),
 				holder:  summary.Controller,
-				alive:   true,
+				alive:   summary.Alive,
 				pick:    func() { w.openOrSelect(machineLocal, summary.SessionID) },
-				end:     func() { w.killSessionOn(machineLocal, summary.SessionID, false) },
-			}.withSummary(summary))
+			}
+			if summary.Recoverable {
+				entry.pick = func() { w.reopenSession(machineLocal, summary.SessionID) }
+			} else if summary.Alive {
+				entry.end = func() { w.killSessionOn(machineLocal, summary.SessionID, false) }
+			}
+			out = append(out, entry.withSummary(summary))
 		}
 		return w.orderedEntries(machine, out)
 	}
@@ -527,9 +542,14 @@ func (w *window) entriesFor(machine string) []sessionEntry {
 			active:  tab != nil && tab == w.activeTab(),
 			alive:   summary.Alive,
 			pick:    func() { w.openOrSelect(machine, summary.SessionID) },
-			end:     func() { w.killSessionOn(machine, summary.SessionID, false) },
 			close:   close,
-		}.withSummary(summary)
+		}
+		if summary.Recoverable {
+			entry.pick = func() { w.reopenSession(machine, summary.SessionID) }
+		} else if summary.Alive {
+			entry.end = func() { w.killSessionOn(machine, summary.SessionID, false) }
+		}
+		entry = entry.withSummary(summary)
 		out = append(out, entry)
 	}
 	// A workspace whose panes the machine's list has not caught up with still
@@ -745,6 +765,16 @@ func (w *window) rowFacts(c *ui.Context, pal *uitokens.Palette, e sessionEntry, 
 	// and it is the one place the browser client's row has never put them.
 	tail := ui.Row(c).Width(24).Height(20).Shrink(0).Justify(ui.End).AlignItems(ui.Center)
 	tail.Children(func() {
+		if e.recoverable {
+			// The row is an offer, not a shell: the ↻ is always in the slot,
+			// because the row's whole purpose is that it can be opened again.
+			if iconButtonInk(c, iconRefresh, locales.TabReopen(), 20, pal.RowHover, pal.Text).Clicked() {
+				if e.pick != nil {
+					e.pick()
+				}
+			}
+			return
+		}
 		if hovered && closeFn != nil {
 			// The row is on the acrylic column: the × takes the row's own ink,
 			// and a wash rather than an opaque square.
@@ -932,7 +962,12 @@ func (w *window) sessionTooltip(e sessionEntry) string {
 	if e.branch != "" {
 		lines = append(lines, e.branch)
 	}
+	if e.app != "" {
+		lines = append(lines, "app "+e.app)
+	}
 	switch {
+	case e.recoverable:
+		lines = append(lines, locales.StateRecoverable())
 	case !e.alive:
 		lines = append(lines, locales.StateEnded())
 	case w.holds(e):
@@ -1004,6 +1039,7 @@ func (w *window) selectTabRaw(tb *tab) {
 		if tb.held() {
 			tb.conn.syncSize(0, 0)
 		}
+		w.noteLayout()
 		w.invalidate()
 		return
 	}

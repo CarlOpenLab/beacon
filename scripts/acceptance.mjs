@@ -260,7 +260,15 @@ window.confirm = (message) => { window.__confirmed.push(String(message)); return
 // The daemon is started here rather than expected to be running, because the
 // client is baked into the binary with go:embed: testing against a stale
 // `bin/tfd` silently checks last week's frontend.
-const daemon = spawn(TFD, ['-addr', `127.0.0.1:${DAEMON_PORT}`], { stdio: ['ignore', 'pipe', 'pipe'] })
+//
+// Its own config home, too: the daemon writes down the shells it had, and a
+// run that shared the user's real one would leave a row for the next run to be
+// offered back — a second row in a test that expects one.
+const configHome = mkdtempSync(join(tmpdir(), 'tfd-acceptance-'))
+const daemon = spawn(TFD, ['-addr', `127.0.0.1:${DAEMON_PORT}`], {
+  env: { ...process.env, BEACON_CONFIG_HOME: configHome },
+  stdio: ['ignore', 'pipe', 'pipe'],
+})
 let daemonOut = ''
 daemon.stdout.on('data', (b) => (daemonOut += b.toString()))
 daemon.stderr.on('data', (b) => (daemonOut += b.toString()))
@@ -460,6 +468,9 @@ try {
   if (daemonOut.trim()) console.log('\n--- tfd ---\n' + daemonOut.trim())
   try {
     rmSync(profile, { recursive: true, force: true })
+  } catch {}
+  try {
+    rmSync(configHome, { recursive: true, force: true })
   } catch {}
 }
 

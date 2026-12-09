@@ -23,6 +23,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -143,6 +144,11 @@ func LoadCACert(path string) (*x509.CertPool, error) {
 type Agent struct {
 	cfg Config
 	log *log.Logger
+	// version is the tunnel version this link advertises. It starts at this
+	// build's own and drops to 1 for good when a relay refuses the hello: an
+	// older relay predates the version field, and speaking its version is the
+	// only way to stay connected to it.
+	version atomic.Int32
 }
 
 // New builds an agent.
@@ -160,7 +166,9 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: no hub")
 	}
 	cfg = cfg.withDefaults()
-	return &Agent{cfg: cfg, log: cfg.Log}, nil
+	a := &Agent{cfg: cfg, log: cfg.Log}
+	a.version.Store(int32(tunnel.Version))
+	return a, nil
 }
 
 // Run dials the relay and keeps it dialed until ctx is cancelled. A dropped
@@ -269,7 +277,7 @@ func (a *Agent) serveOnce(ctx context.Context) error {
 	}
 	if !s.send(tunnel.Frame{
 		T:           tunnel.TAgentHello,
-		V:           tunnel.Version,
+		V:           int(a.version.Load()),
 		MachineID:   a.cfg.DeviceID,
 		MachineName: a.cfg.MachineName,
 		Host:        hostInfo,
@@ -286,6 +294,14 @@ func (a *Agent) serveOnce(ctx context.Context) error {
 		return fmt.Errorf("awaiting welcome: %w", err)
 	}
 	if welcome.T == tunnel.TError {
+		if a.version.Load() > 1 && strings.Contains(welcome.Message, "unsupported tunnel version") {
+			// A relay older than the version field refuses anything but its
+			// own. Speak v1 from here on rather than retry forever: v2 is a
+			// speed-up, not a requirement.
+			a.version.Store(1)
+			a.log.Printf("agent: relay speaks an older tunnel; retrying at v1")
+			return errors.New("relay speaks an older tunnel version; retrying at v1")
+		}
 		return fmt.Errorf("relay refused the link: %s (%s)", welcome.Message, welcome.Code)
 	}
 	if welcome.T != tunnel.TAgentWelcome {
@@ -307,9 +323,9 @@ func (a *Agent) serveOnce(ctx context.Context) error {
 		}
 		switch f.T {
 		case tunnel.TOpen:
-			s.openStream(ctx, f.Stream)
+			s.openStream(ctx, f.Stream, f.V)
 		case tunnel.TData:
-			s.deliver(f.Stream, f.Payload)
+			s.deliverFrame(f)
 		case tunnel.TClose:
 			s.closeStream(f.Stream)
 		default:
@@ -393,18 +409,26 @@ func (s *session) sendCtx(ctx context.Context, f tunnel.Frame) error {
 // openStream projects one remote viewer onto the local hub. Each stream gets
 // its own hub client, so a phone watching three sessions is three viewers —
 // which is exactly what the control arbitration already expects.
-func (s *session) openStream(ctx context.Context, id uint32) {
+func (s *session) openStream(ctx context.Context, id uint32, v int) {
+	if v < 1 {
+		v = 1
+	}
+	if v > tunnel.Version {
+		v = tunnel.Version
+	}
 	tp := &streamTransport{
 		id:   id,
-		in:   make(chan []byte, inboundQueue),
+		v:    v,
+		in:   make(chan inbound, inboundQueue),
 		done: make(chan struct{}),
 	}
 	s.mu.Lock()
 	s.streams[id] = tp
 	s.mu.Unlock()
 
-	tp.send = func(ctx context.Context, payload []byte) error {
-		return s.sendCtx(ctx, tunnel.Frame{T: tunnel.TData, Stream: id, Payload: payload})
+	tp.sendFrame = func(ctx context.Context, f tunnel.Frame) error {
+		f.T, f.Stream = tunnel.TData, id
+		return s.sendCtx(ctx, f)
 	}
 
 	go func() {
@@ -425,7 +449,28 @@ func (s *session) deliver(id uint32, payload []byte) {
 	if tp == nil {
 		return
 	}
-	tp.push(payload)
+	tp.push(inbound{payload: payload})
+}
+
+// deliverFrame routes one data frame to the stream it names. A binary frame is
+// a v2 data message; a text one is the JSON every other frame still uses.
+func (s *session) deliverFrame(f tunnel.Frame) {
+	if !f.Binary {
+		s.deliver(f.Stream, f.Payload)
+		return
+	}
+	d, err := tunnel.ParseData(f.Raw)
+	if err != nil {
+		diag.Warnf("relay", "member dropped a binary frame it could not read: %v", err)
+		return
+	}
+	s.mu.Lock()
+	tp := s.streams[f.Stream]
+	s.mu.Unlock()
+	if tp == nil {
+		return
+	}
+	tp.push(inbound{data: &d})
 }
 
 func (s *session) closeStream(id uint32) {
@@ -461,12 +506,16 @@ func (s *session) writeLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case f := <-s.out:
-			b, err := json.Marshal(f)
-			if err != nil {
-				continue
-			}
 			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
-			err = s.conn.Write(wctx, websocket.MessageText, b)
+			var err error
+			if f.Binary {
+				err = s.conn.Write(wctx, websocket.MessageBinary, f.Raw)
+			} else {
+				var b []byte
+				if b, err = json.Marshal(f); err == nil {
+					err = s.conn.Write(wctx, websocket.MessageText, b)
+				}
+			}
 			cancel()
 			if err != nil {
 				return
@@ -491,17 +540,28 @@ const inboundQueue = 512
 // streamTransport is a hub.Transport backed by tunnel frames rather than a
 // socket.
 type streamTransport struct {
-	id   uint32
-	in   chan []byte
-	send func(ctx context.Context, payload []byte) error
-	done chan struct{}
-	once sync.Once
+	id uint32
+	// v is the tunnel version the relay agreed for this stream: 2 carries a
+	// session's output as binary data frames, 1 is the JSON every frame used to
+	// be.
+	v         int
+	in        chan inbound
+	sendFrame func(ctx context.Context, f tunnel.Frame) error
+	done      chan struct{}
+	once      sync.Once
 }
 
-func (s *streamTransport) push(b []byte) {
+// inbound is one frame the relay delivered: either the JSON payload an older
+// stream carries, or a decoded binary message.
+type inbound struct {
+	payload []byte
+	data    *tunnel.Data
+}
+
+func (s *streamTransport) push(in inbound) {
 	select {
 	case <-s.done:
-	case s.in <- b:
+	case s.in <- in:
 	default:
 		// The hub is not draining. Dropping the viewer is better than growing
 		// an unbounded queue, and the hub will detach it cleanly.
@@ -509,19 +569,80 @@ func (s *streamTransport) push(b []byte) {
 	}
 }
 
-func (s *streamTransport) Read(ctx context.Context) ([]byte, error) {
+func (s *streamTransport) read(ctx context.Context) (inbound, error) {
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return inbound{}, ctx.Err()
 	case <-s.done:
-		return nil, io.EOF
-	case b := <-s.in:
-		return b, nil
+		return inbound{}, io.EOF
+	case in := <-s.in:
+		return in, nil
 	}
 }
 
+func (s *streamTransport) Read(ctx context.Context) ([]byte, error) {
+	in, err := s.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if in.payload != nil {
+		return in.payload, nil
+	}
+	// A binary message read through the byte interface has to become the frame
+	// it stands for. The hub's own reader takes the typed path instead, so this
+	// is only what a caller that does not know about v2 sees.
+	d := in.data
+	return json.Marshal(protocol.Msg{T: protocol.CTInput, SessionID: d.SessionID, Data: d.Payload, Z: d.Compressed()})
+}
+
+// ReadMsg is the hub's path: no JSON between the wire and the frame the hub
+// acts on, which is what the binary channel exists for.
+func (s *streamTransport) ReadMsg(ctx context.Context) (protocol.Msg, error) {
+	in, err := s.read(ctx)
+	if err != nil {
+		return protocol.Msg{}, err
+	}
+	if in.data == nil {
+		var m protocol.Msg
+		if err := json.Unmarshal(in.payload, &m); err != nil {
+			return protocol.Msg{}, fmt.Errorf("%w: %v", hub.ErrBadFrame, err)
+		}
+		return m, nil
+	}
+	d := in.data
+	return protocol.Msg{T: protocol.CTInput, SessionID: d.SessionID, Data: d.Payload, Z: d.Compressed()}, nil
+}
+
 func (s *streamTransport) Write(ctx context.Context, b []byte) error {
-	return s.send(ctx, b)
+	return s.sendFrame(ctx, tunnel.Frame{Payload: b})
+}
+
+// WriteMsg is how the hub's output leaves this stream. On a v2 stream a session
+// output frame becomes a fifteen-byte header and the terminal's own bytes; on
+// a v1 stream it is the JSON it has always been.
+func (s *streamTransport) WriteMsg(ctx context.Context, m protocol.Msg) error {
+	if s.v >= 2 && m.T == protocol.STOutput {
+		var flags uint8
+		if m.Truncated {
+			flags |= tunnel.FlagTruncated
+		}
+		if m.Resync {
+			flags |= tunnel.FlagResync
+		}
+		if m.Z {
+			flags |= tunnel.FlagZlib
+		}
+		if b, ok := tunnel.EncodeData(s.id, m.SessionID, m.Cursor, flags, m.Data); ok {
+			return s.sendFrame(ctx, tunnel.Frame{Binary: true, Raw: b})
+		}
+		// A session id too long for the header: the JSON frame still delivers
+		// the bytes, so nothing is lost.
+	}
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return s.sendFrame(ctx, tunnel.Frame{Payload: payload})
 }
 
 // Ping is a no-op: the relay link has its own heartbeat, and a session's
@@ -540,9 +661,16 @@ func (s *streamTransport) Close(reason string) error {
 
 func readFrame(ctx context.Context, conn *websocket.Conn) (tunnel.Frame, error) {
 	var f tunnel.Frame
-	_, data, err := conn.Read(ctx)
+	typ, data, err := conn.Read(ctx)
 	if err != nil {
 		return f, err
+	}
+	if typ == websocket.MessageBinary {
+		stream, ok := tunnel.DataStream(data)
+		if !ok {
+			return f, errors.New("agent: binary message is not a data frame")
+		}
+		return tunnel.Frame{T: tunnel.TData, Stream: stream, Binary: true, Raw: data}, nil
 	}
 	if err := json.Unmarshal(data, &f); err != nil {
 		return f, err

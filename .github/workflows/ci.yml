@@ -56,3 +56,14 @@ jobs:
         run: pnpm --dir web run typecheck
       - name: Build
         run: pnpm --dir web run build
+      # The daemon embeds the built client, and dist/ is not tracked, so the go
+      # job above builds with an empty one. Building here — after the frontend
+      # exists — is the only place the embed pattern is exercised at all: it is
+      # what catches a dist/ that no longer matches internal/web's embed line, a
+      # class of break that ships a binary with no client in it rather than a
+      # red build.
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Embed the built client
+        run: go build -o /dev/null ./cmd/tfd

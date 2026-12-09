@@ -185,7 +185,11 @@ async function main() {
     '-device-id', deviceId,
     '-device-secret', deviceSecret,
     '-machine-name', 'acceptance box',
-  ])
+  ], {
+    // The daemon writes down the shells it had; a run must not leave one in
+    // the person's real config home for the app to offer back.
+    env: { ...process.env, BEACON_CONFIG_HOME: join(work, 'member-config') },
+  })
 
   const machines = await waitFor(async () => {
     const r = await fetch(`http://${RELAY}/relay/machines`, { headers: { Authorization: `Bearer ${TOKEN}` } })

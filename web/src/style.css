@@ -550,6 +550,28 @@ html.tf-row-dragging .tf-session .tf-kill {
   color: var(--fg-dim);
 }
 
+/* A row the machine is offering back, rather than a shell that ended. It keeps
+   the dim ink of a finished row and takes the accent on the one mark that opens
+   a shell, so a list with one of these says "there was work here" without
+   reading as a live shell waiting to be typed into. */
+.tf-session.recoverable .tf-session-name {
+  color: var(--accent);
+}
+
+.tf-session.recoverable .tf-reopen {
+  border: 0;
+  background: none;
+  padding: 0 2px;
+  font: inherit;
+  line-height: 1;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.tf-session.recoverable .tf-reopen:hover {
+  opacity: 0.65;
+}
+
 /* The path keeps its line when empty, so rows stay the same height and the
    text inside them does not move.
 

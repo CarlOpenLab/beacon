@@ -128,6 +128,59 @@ type Settings struct {
 	// machine with no entry follows the name rule, so a fleet nobody has touched
 	// still gets glyphs that suggest what its machines are.
 	MachineIcons map[string]string `json:"machineIcons,omitempty"`
+
+	// AutoReopen opens the shells the saved layout names when the next run
+	// starts, instead of offering them as rows. Off — what a first run and a
+	// missing key both give — restores only the shape: the rows come back, and
+	// each one opens a shell where it stood when the person picks it.
+	AutoReopen bool `json:"autoReopen,omitempty"`
+
+	// Layout is this window's arrangement of shells: the strip's order, the tab
+	// that was on screen, and the split trees that grouped some of them. It is
+	// kept here for the same reason SessionOrder is — it describes one window's
+	// view of shells the hub owns, not the fleet's state — and every tab in it
+	// is named by the session id a restart keeps, so reopening a shell puts it
+	// back in the place the layout names.
+	Layout *Layout `json:"layout,omitempty"`
+}
+
+// Layout is the desktop window's arrangement as the last run left it. Tabs is
+// the strip's order, including the panes of a split; a tab that shared a split
+// also appears as a leaf in one of Trees. A session the machine no longer runs
+// is not opened by the layout — its row is offered instead — and the tree waits
+// until every pane it names has come back.
+type Layout struct {
+	Tabs   []LayoutTab  `json:"tabs,omitempty"`
+	Active *LayoutTab   `json:"active,omitempty"`
+	Trees  []LayoutTree `json:"trees,omitempty"`
+}
+
+// LayoutTab names one tab: a session on a machine. An empty Machine is the
+// machine the window runs on, which is the common case and the one that keeps
+// the file readable.
+type LayoutTab struct {
+	Machine string `json:"machine,omitempty"`
+	Session string `json:"session"`
+}
+
+// LayoutTree is one split: the shape of the panes, the pane that had the
+// keyboard, and whether that pane was zoomed.
+type LayoutTree struct {
+	Split  *LayoutSplit `json:"split,omitempty"`
+	Focus  string       `json:"focus,omitempty"`
+	Zoomed bool         `json:"zoomed,omitempty"`
+}
+
+// LayoutSplit is one node of a split tree: a leaf when Session is set, and a
+// branch of two otherwise. Side is true for panes beside each other and false
+// for one above the other; Pct is the share the first child takes.
+type LayoutSplit struct {
+	Machine string       `json:"machine,omitempty"`
+	Session string       `json:"session,omitempty"`
+	Side    bool         `json:"side,omitempty"`
+	Pct     float32      `json:"pct,omitempty"`
+	A       *LayoutSplit `json:"a,omitempty"`
+	B       *LayoutSplit `json:"b,omitempty"`
 }
 
 // Opacity returns the background opacity between MinOpacity and 1.0, or

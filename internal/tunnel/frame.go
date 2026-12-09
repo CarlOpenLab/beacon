@@ -2,17 +2,24 @@
 // to it: fleet members (which run a hub) and clients (which drive one).
 //
 // It is deliberately thin. The relay routes streams and never looks inside
-// Payload, so the session protocol in internal/protocol rides through it
-// untouched — a feature added to the hub tomorrow needs no relay change.
+// what it carries — not a JSON frame, not the bytes after a binary header — so
+// the session protocol in internal/protocol rides through it untouched, and a
+// feature added to the hub tomorrow needs no relay change.
 //
-// Both directions of a stream carry the same v1 frames a LAN client would
-// send straight to a daemon; only the addressing differs.
+// Version 1 carries every message as JSON on a text frame. Version 2 moves the
+// one payload that scales with the user — a terminal's output — onto binary
+// messages laid out in dataframe.go; everything else stays JSON. A stream uses
+// v2 only when both of its ends advertised it, so a mixed fleet keeps working
+// and gets faster as it upgrades (see docs/tunnel-payload-v2.md).
 package tunnel
 
 import "github.com/CarlOpenLab/beacon/internal/protocol"
 
-// Version is the tunnel protocol version, carried by agent.hello.
-const Version = 1
+// Version is the tunnel protocol version this build advertises: in
+// agent.hello, in a client's auth frame, and back in agent.welcome. The
+// version a stream actually uses is the lower of its two ends', decided by the
+// relay and carried on open and accept.
+const Version = 2
 
 // Discriminators.
 const (
@@ -80,6 +87,13 @@ type Frame struct {
 	// error
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
+
+	// Binary and Raw are the relay's own carrier for a v2 data message: the
+	// frame was read as a binary WebSocket message rather than JSON, and Raw is
+	// its bytes with the stream already rewritten for the other leg. They never
+	// appear on the wire as JSON fields.
+	Binary bool   `json:"-"`
+	Raw    []byte `json:"-"`
 }
 
 // Machine is one fleet member as the relay knows it. Online flips as members

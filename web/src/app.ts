@@ -1649,6 +1649,9 @@ export class App {
       if (open) row.classList.add('open')
       if (open && open.key === this.activeKey) row.classList.add('active')
       if (!s.alive) row.classList.add('dead')
+      // A shell the machine remembers is not a shell that ended: the row is an
+      // offer to open one in the same place, under the same id.
+      if (s.recoverable) row.classList.add('recoverable')
       if (unread) row.classList.add('unread')
       if (mine) row.classList.add('owned')
       else if (s.controller) row.classList.add('readonly')
@@ -1673,6 +1676,16 @@ export class App {
       const tail = el('span', 'tf-session-tail')
       const run = runTime(s)
       if (run) tail.append(el('span', 'tf-session-run', run))
+      if (s.recoverable) {
+        const again = el('button', 'tf-reopen', '↻')
+        again.type = 'button'
+        again.title = '在这里重开一个 shell'
+        again.onclick = (ev) => {
+          ev.stopPropagation()
+          this.reopenSession(mv, s)
+        }
+        tail.append(again)
+      }
       if (s.alive) {
         row.classList.add('closable')
         const kill = el('button', 'tf-kill', '✕')
@@ -1686,7 +1699,9 @@ export class App {
       }
       row.append(tail)
 
-      const standing = !s.alive
+      const standing = s.recoverable
+        ? '已结束 · 点开重开'
+        : !s.alive
         ? '已退出'
         : mine
           ? '控制中'
@@ -1698,6 +1713,7 @@ export class App {
         s.cwd,
         s.branch,
         s.sessionId,
+        s.app ? `app ${s.app}` : '',
         `pid ${s.pid} · ${s.cols}×${s.rows}`,
         standing,
         s.message,
@@ -1708,6 +1724,12 @@ export class App {
 
       row.onclick = () => {
         if (this.suppressRowClick) return
+        // A row with nothing behind it opens a shell instead of attaching to
+        // one: attaching would only answer that the session does not exist.
+        if (s.recoverable) {
+          this.reopenSession(mv, s)
+          return
+        }
         this.attachOrFocus(mv.id, s.sessionId)
       }
       // Every list on a Mac renames what it lists on a double-click. The hub
@@ -2524,6 +2546,39 @@ export class App {
     // Size is sent with the request so the shell is born at the right width
     // instead of being resized a frame later.
     mv.fleet.create({ cols, rows, from })
+    this.renderCard()
+    this.renderFleet()
+  }
+
+  /**
+   * Open a shell where a finished one stood. The daemon kept the shape of the
+   * shell a restart took with it — the id, the directory, the name — and the
+   * create names that id, so the row, the tab and any saved layout go on naming
+   * one shell instead of a second identity appearing beside the old one.
+   *
+   * The new shell is born at the size of the pane it is opening in, not at the
+   * size the old one had: the window is the one that is here now.
+   */
+  private reopenSession(mv: MachineView, s: Summary): void {
+    if (!mv.fleet.online) {
+      this.toast(`${this.machineTitle(mv)} 尚未连接`, 'warn')
+      return
+    }
+    if (this.findTab(mv.id, s.sessionId)) {
+      this.attachOrFocus(mv.id, s.sessionId)
+      return
+    }
+    const tab = this.openTab(mv.id, s.sessionId)
+    tab.title = s.title || basename(s.cwd) || s.sessionId
+    const { cols, rows } = this.fitTab(tab)
+    mv.fleet.create({
+      sessionId: s.sessionId,
+      cols,
+      rows,
+      cwd: s.cwd,
+      shell: s.shell,
+      title: s.title,
+    })
     this.renderCard()
     this.renderFleet()
   }

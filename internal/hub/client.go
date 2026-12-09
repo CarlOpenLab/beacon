@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -70,17 +71,10 @@ func (h *Hub) ownerClient(tp Transport) *client {
 
 // send enqueues a frame. It never blocks the hub: a client that is not
 // draining its queue is dropped, and it can reconnect and resume by cursor.
+//
+// Output frames arrive here already compressed when they are going to be: the
+// bytes are compressed once for every watcher they are for, in outputPieces.
 func (c *client) send(m protocol.Msg) {
-	// Compress the bulk here rather than at the call sites: every path that
-	// hands a viewer output — a live flush and an attach's replay alike — goes
-	// through this one function, so there is one place to get it right. The
-	// cursor is untouched: it counts the bytes the program wrote, not the
-	// bytes the frame carried.
-	if m.T == protocol.STOutput && c.deflate.Load() && protocol.WorthCompressing(m.Data) {
-		if z, err := protocol.Deflate(m.Data); err == nil && len(z) < len(m.Data) {
-			m.Data, m.Z = z, true
-		}
-	}
 	select {
 	case <-c.done:
 	case c.out <- m:
@@ -140,17 +134,34 @@ func (c *client) setCursor(sessionID string, v int64) {
 
 func (c *client) readLoop(ctx context.Context) {
 	for {
-		data, err := c.tp.Read(ctx)
+		m, err := readClientMsg(ctx, c.tp)
 		if err != nil {
+			if errors.Is(err, ErrBadFrame) {
+				c.fail(protocol.ErrBadRequest, "invalid frame: "+err.Error(), "")
+				continue
+			}
 			return
-		}
-		var m protocol.Msg
-		if err := json.Unmarshal(data, &m); err != nil {
-			c.fail(protocol.ErrBadRequest, "invalid frame: "+err.Error(), "")
-			continue
 		}
 		c.h.handle(c, m)
 	}
+}
+
+// readClientMsg takes one frame off the transport. A transport that decodes
+// its own wire (the relay's stream) answers with a message; everything else
+// speaks the JSON the hub has always spoken.
+func readClientMsg(ctx context.Context, tp Transport) (protocol.Msg, error) {
+	if r, ok := tp.(MsgReader); ok {
+		return r.ReadMsg(ctx)
+	}
+	data, err := tp.Read(ctx)
+	if err != nil {
+		return protocol.Msg{}, err
+	}
+	var m protocol.Msg
+	if err := json.Unmarshal(data, &m); err != nil {
+		return protocol.Msg{}, fmt.Errorf("%w: %v", ErrBadFrame, err)
+	}
+	return m, nil
 }
 
 func (c *client) writeLoop(ctx context.Context) {
@@ -161,12 +172,16 @@ func (c *client) writeLoop(ctx context.Context) {
 		case <-c.done:
 			return
 		case m := <-c.out:
-			b, err := json.Marshal(m)
-			if err != nil {
-				continue
-			}
 			wctx, cancel := context.WithTimeout(ctx, writeTimeout)
-			err = c.tp.Write(wctx, b)
+			var err error
+			if w, ok := c.tp.(MsgWriter); ok {
+				err = w.WriteMsg(wctx, m)
+			} else {
+				var b []byte
+				if b, err = json.Marshal(m); err == nil {
+					err = c.tp.Write(wctx, b)
+				}
+			}
 			cancel()
 			if err != nil {
 				c.close("write failed")

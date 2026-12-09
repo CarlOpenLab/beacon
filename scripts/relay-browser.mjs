@@ -184,8 +184,8 @@ class Page {
 
 // ---------------------------------------------------------------------- main
 
-function start(cmd, args) {
-  const p = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+function start(cmd, args, env) {
+  const p = spawn(cmd, args, { env: env ? { ...process.env, ...env } : process.env, stdio: ['ignore', 'pipe', 'pipe'] })
   p.out = ''
   p.err = ''
   p.stdout.on('data', (b) => (p.out += b.toString()))
@@ -222,12 +222,18 @@ try {
   check('the relay reports relay mode', cfg.mode === 'relay', JSON.stringify(cfg))
 
   // 4. Member dials out — no inbound port, which is the whole point.
-  member = start(TFD, [
-    '-addr', `127.0.0.1:${MEMBER_PORT}`,
-    '-relay', `ws://127.0.0.1:${RELAY_PORT}/relay/agent`,
-    '-device-id', deviceId,
-    '-device-secret', deviceSecret,
-  ])
+  // Its own config home: a run must not leave a shell record in the real one,
+  // and must not be handed one from an earlier run.
+  member = start(
+    TFD,
+    [
+      '-addr', `127.0.0.1:${MEMBER_PORT}`,
+      '-relay', `ws://127.0.0.1:${RELAY_PORT}/relay/agent`,
+      '-device-id', deviceId,
+      '-device-secret', deviceSecret,
+    ],
+    { BEACON_CONFIG_HOME: join(work, 'member-config') },
+  )
   await waitFor('the member to appear online', async () => {
     const r = await fetch(`http://127.0.0.1:${RELAY_PORT}/relay/machines`, {
       headers: { Authorization: `Bearer ${TOKEN}` },
@@ -272,6 +278,7 @@ try {
 
   await desktop.evaluate(`
     (() => {
+      document.querySelector('.tf-connect-tab[data-tab="token"]')?.click()
       const inputs = document.querySelectorAll('.tf-connect .tf-input')
       inputs[1].value = ${JSON.stringify(TOKEN)}
       document.querySelector('.tf-connect .tf-btn-primary').click()
@@ -337,6 +344,7 @@ try {
   check('a phone with no stored token is asked for one', true)
   await phone.evaluate(`
     (() => {
+      document.querySelector('.tf-connect-tab[data-tab="token"]')?.click()
       const inputs = document.querySelectorAll('.tf-connect .tf-input')
       inputs[1].value = ${JSON.stringify(TOKEN)}
       document.querySelector('.tf-connect .tf-btn-primary').click()

@@ -255,7 +255,11 @@ func TestDismissedExitDropsTheTabHere(t *testing.T) {
 // scheduler slice and gives up before the answer has been written.
 func drainFor(t *testing.T, w *window, cond func() bool) {
 	t.Helper()
-	for i := 0; i < 500; i++ {
+	// A real shell on a loaded machine — the whole suite running at once — can
+	// take a moment to answer, and a failure caused by the machine being busy
+	// is worse than a slow test.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
 		w.drain()
 		if cond() {
 			return

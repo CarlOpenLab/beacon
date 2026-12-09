@@ -200,6 +200,10 @@
   "@tab_end_process": {
     "description": "The session row's menu item that ends a shell."
   },
+  "tab_reopen": "在此重开一个 shell",
+  "@tab_reopen": {
+    "description": "The row's button for a shell the machine remembers after a restart."
+  },
   "tab_close_tab": "关闭标签",
   "@tab_close_tab": {
     "description": "The banner's button for a shell that has ended."
@@ -300,6 +304,10 @@
   "state_ended": "已退出",
   "@state_ended": {
     "description": "The chip and badge on a shell that has ended."
+  },
+  "state_recoverable": "已结束 · 点开重开",
+  "@state_recoverable": {
+    "description": "The row's word for a shell the machine remembers and can open again."
   },
   "state_controlling": "控制中",
   "@state_controlling": {
@@ -688,6 +696,14 @@
   "settings_viewer_fit_note": "只读观看其他机器的终端时，把整块远端屏幕缩小到窗格内，避免右边被裁掉；控制时不缩放。",
   "@settings_viewer_fit_note": {
     "description": "The terminal pane's note under the viewer-fit switch."
+  },
+  "settings_reopen": "启动时重开上次的 Shell",
+  "@settings_reopen": {
+    "description": "The terminal pane's switch for reopening the saved layout's shells."
+  },
+  "settings_reopen_note": "只重开上次布局里记录的 shell，并沿用原来的 id，于是标签、分屏和侧栏都还认得它；关闭时它们只作为行出现，点开时回到原来的位置。",
+  "@settings_reopen_note": {
+    "description": "The terminal pane's note under the reopen switch."
   },
   "settings_font_system": "系统等宽",
   "@settings_font_system": {

@@ -16,6 +16,7 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,6 +64,13 @@ type Options struct {
 	// person flips when the shells on this machine should be theirs alone. It can
 	// be changed while the hub runs through SetControlAllowed.
 	ControlOff bool
+	// SessionsFile, when set, is where the hub writes down the shells it has so a
+	// start after a restart can offer them back: see internal/session.Manifest.
+	// Empty means nothing is written down, which is what tests and any hub that
+	// is not a machine's own get. One file is one machine's shells — a tfd and a
+	// desktop window on the same host must not share one, or each would offer
+	// back the other's rows.
+	SessionsFile string
 }
 
 // Hub owns the sessions on one machine and every connected client.
@@ -92,6 +100,14 @@ type Hub struct {
 	// create announces the session after its answer is on the wire, so no list
 	// can name it earlier. Written under mu.
 	announced map[string]bool
+
+	// sessionsAt is when a session list last went out, and sessionsTimer is the
+	// pending send that collapses a burst into one. A list is rebuilt for every
+	// change — a report, a directory, a foreground program — and a fleet of
+	// agents reporting progress once a second would otherwise hand every client,
+	// a phone included, a full list several times a second. Written under mu.
+	sessionsAt    time.Time
+	sessionsTimer *time.Timer
 
 	// allowControl is whether a client that is not this machine's own window may
 	// be given a shell's lease. It is read and written under mu, like everything
@@ -199,7 +215,7 @@ func New(opts Options) *Hub {
 	if len(origins) == 0 {
 		origins = nil
 	}
-	return &Hub{
+	h := &Hub{
 		mgr:          session.NewManager(),
 		opts:         opts,
 		host:         opts.Host,
@@ -210,6 +226,25 @@ func New(opts Options) *Hub {
 		announced:    map[string]bool{},
 		watches:      map[string]*watch{},
 	}
+	// The shells of the last run, if a binary asked for them to be kept.
+	h.writeDownSessions(opts.SessionsFile)
+	return h
+}
+
+// writeDownSessions points the manager at the file the shells are kept in. A
+// file that cannot be read is reported and left alone: the hub starts with no
+// memory rather than refusing to run or overwriting a manifest it could not
+// understand.
+func (h *Hub) writeDownSessions(path string) {
+	if path == "" {
+		return
+	}
+	manifest, err := session.OpenManifest(path)
+	if err != nil {
+		diag.Warnf("hub", "sessions at %s are unreadable, starting without them: %v", path, err)
+		return
+	}
+	h.mgr.Persist(manifest)
 }
 
 // Manager exposes the session set, mainly so a caller can shut it down.
@@ -297,6 +332,14 @@ func (h *Hub) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			// A list scheduled for the end of the quiet window has nobody left to
+			// tell, and the sessions it would describe are about to end.
+			h.mu.Lock()
+			if h.sessionsTimer != nil {
+				h.sessionsTimer.Stop()
+				h.sessionsTimer = nil
+			}
+			h.mu.Unlock()
 			h.mgr.Shutdown()
 			return
 		case <-t.C:
@@ -382,7 +425,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	// Outbound replay is chunked (see sendOutput), but inbound is not: a paste
+	// Outbound replay is chunked (see outputPieces), but inbound is not: a paste
 	// into a browser client arrives as one input frame, and a large one would
 	// hit the library's 32 KiB default and close the socket.
 	conn.SetReadLimit(protocol.MaxMessageBytes)
@@ -553,6 +596,13 @@ func (h *Hub) handleCreate(c *client, m protocol.Msg) {
 	}
 	diag.Infof("hub", "create session=%s client=%s cols=%d rows=%d shell=%q cwd=%q from=%s",
 		s.ID, c.id, m.Cols, m.Rows, m.Shell, m.Cwd, m.From)
+	// A shell reopened under the name it had keeps that name. The title is set
+	// before the created answer and the announcement, so the first list a client
+	// reads already carries it and the row does not blink back to the program's
+	// name between the create and the shell's first title report.
+	if title := strings.TrimSpace(m.Title); title != "" {
+		s.SetTitle(title)
+	}
 	c.send(protocol.Msg{T: protocol.STCreated, SessionID: s.ID})
 	// The answer is on this client's wire before any list may name the shell.
 	// A list that arrives first is mounted as a second tab by the client, which
@@ -635,7 +685,7 @@ func (h *Hub) attach(c *client, s *session.Session, cursor int64) {
 		Truncated: truncated,
 	})
 	if len(data) > 0 {
-		sendOutput(c, s.ID, from, data, truncated)
+		c.sendPieces(s.ID, outputPieces(from, data, c.deflate.Load()), cursor, from)
 	}
 	role := roleMsg(s.ID, w.roleOf(c), w.controllerID(), w.epoch)
 	var peers []*client
@@ -661,11 +711,19 @@ func (h *Hub) handleDetach(c *client, id string) {
 			// released, and everyone still watching is told, as they are when
 			// the holder's connection drops. The machine's own window takes it
 			// when it is watching, so the shell stays usable there.
+			//
+			// The departing client comes out of the viewer list before the
+			// lease is given away: drop puts a controller back among the
+			// viewers, and handing the lease to this very client — the
+			// machine's own window does own one — would leave it holding a
+			// shell it just said it stopped watching.
 			now := time.Now()
 			w.drop(now)
+			w.removeViewer(c)
 			w.giveAway(now, h.idle)
+		} else {
+			w.removeViewer(c)
 		}
-		w.removeViewer(c)
 	}
 	h.mu.Unlock()
 	diag.Infof("hub", "detach session=%s client=%s released_lease=%t", id, c.id, freed)
@@ -922,7 +980,8 @@ func (h *Hub) watchSession(s *session.Session) {
 		case <-s.Changes():
 			h.flush(s)
 		case <-s.StatusChanges():
-			h.broadcastSessions()
+			// The machine talking about itself, which is the continuous one.
+			h.broadcastSessionsSoon()
 		case <-s.Exited():
 			h.flush(s)
 			h.onSessionExit(s)
@@ -934,28 +993,65 @@ func (h *Hub) watchSession(s *session.Session) {
 // flush copies whatever each watcher has not seen yet, using their cursor as
 // the starting point. Nothing is queued per byte, so a slow client cannot make
 // the daemon buffer, and a reconnecting client self-heals in one step.
+//
+// The bytes are read out of the ring once, from the lowest cursor in the room,
+// and every watcher's frames are cut from that one copy: a watcher that has
+// caught up gets the same pieces as everyone else, compressed once and shared.
+// Reading and compressing per watcher — which is what this used to do, under
+// the hub's lock — made a shell with eight viewers cost eight copies and eight
+// zlib passes for every chunk its program printed.
+//
+// Reading and compressing happen outside the lock; the frames are queued under
+// it, so they still reach a watcher in the order its cursor says. A watcher
+// whose cursor moved while the bytes were being prepared re-attached in that
+// window, and that attach already sent it everything up to the ring's end: the
+// next signal on the session's change channel carries whatever came after.
 func (h *Hub) flush(s *session.Session) {
 	h.mu.Lock()
 	w := h.watches[s.ID]
-	var targets []*client
-	if w != nil {
-		targets = w.attached()
+	if w == nil {
+		h.mu.Unlock()
+		return
 	}
-	for _, c := range targets {
-		cursor := c.cursor(s.ID)
-		data, from, truncated := s.Ring().ReadFrom(cursor)
-		if len(data) == 0 && !truncated {
+	targets := w.attached()
+	cursors := make([]int64, len(targets))
+	deflate := false
+	for i, c := range targets {
+		cursors[i] = c.cursor(s.ID)
+		deflate = deflate || c.deflate.Load()
+	}
+	h.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	data, from, truncated := s.Ring().ReadFrom(slices.Min(cursors))
+	if len(data) == 0 && !truncated {
+		return
+	}
+	pieces := outputPieces(from, data, deflate)
+
+	h.mu.Lock()
+	for i, c := range targets {
+		if c.cursor(s.ID) != cursors[i] {
 			continue
 		}
-		next := from + int64(len(data))
-		c.setCursor(s.ID, next)
-		sendOutput(c, s.ID, from, data, truncated)
+		c.setCursor(s.ID, from+int64(len(data)))
+		c.sendPieces(s.ID, pieces, cursors[i], from)
 	}
 	h.mu.Unlock()
 }
 
-// sendOutput hands c the session output starting at from, split into frames no
-// larger than protocol.MaxOutputChunk.
+// outPiece is one output frame's worth of bytes, cut from a copy every watcher
+// of the session shares, with its compressed form beside it.
+type outPiece struct {
+	from int64  // absolute offset of its first byte
+	raw  []byte // at most protocol.MaxOutputChunk
+	z    []byte // zlib of raw; nil when it was not asked for or not smaller
+}
+
+// outputPieces cuts data into frames no larger than protocol.MaxOutputChunk,
+// compressing each one when a watcher asked for it.
 //
 // The split is not cosmetic. coder/websocket kills a socket whose message is
 // over its read limit — 32768 bytes by default — and a peer's limit is not ours
@@ -964,12 +1060,33 @@ func (h *Hub) flush(s *session.Session) {
 // stream" with no bytes delivered. Small frames also let builds from before the
 // limits were raised keep working, which matters when a relay is updated before
 // every desktop is.
+func outputPieces(from int64, data []byte, deflate bool) []outPiece {
+	out := make([]outPiece, 0, (len(data)+protocol.MaxOutputChunk-1)/protocol.MaxOutputChunk)
+	for len(data) > 0 {
+		n := min(len(data), protocol.MaxOutputChunk)
+		p := outPiece{from: from, raw: data[:n]}
+		if deflate && protocol.WorthCompressing(p.raw) {
+			if z, err := protocol.Deflate(p.raw); err == nil && len(z) < len(p.raw) {
+				p.z = z
+			}
+		}
+		out = append(out, p)
+		from += int64(n)
+		data = data[n:]
+	}
+	return out
+}
+
+// sendPieces queues c the frames carrying everything from its own cursor to
+// the end of the last piece. cursor is where c stands; from is where the first
+// piece begins, which is the ring's oldest byte when c has fallen out of it.
 //
 // Each piece carries the cursor for the byte just after it, so a client that
 // drops mid-replay resumes at the last piece it saw rather than at the start.
-// Resync rides only on the first piece, where the screen reset belongs.
-func sendOutput(c *client, sessionID string, from int64, data []byte, resync bool) {
-	if len(data) == 0 {
+// Resync rides only on the first frame, where the screen reset belongs.
+func (c *client) sendPieces(sessionID string, pieces []outPiece, cursor, from int64) {
+	resync := cursor < from
+	if len(pieces) == 0 {
 		// A truncation with no bytes after the offset still has to reset the
 		// screen: what the client holds is no longer a prefix of the stream.
 		if resync {
@@ -977,21 +1094,37 @@ func sendOutput(c *client, sessionID string, from int64, data []byte, resync boo
 		}
 		return
 	}
-	for len(data) > 0 {
-		n := len(data)
-		if n > protocol.MaxOutputChunk {
-			n = protocol.MaxOutputChunk
+	deflate := c.deflate.Load()
+	for i := range pieces {
+		p := &pieces[i]
+		end := p.from + int64(len(p.raw))
+		if cursor >= end {
+			// c is past this piece: it is further ahead than the watcher the
+			// bytes were read for, and has these bytes already.
+			continue
 		}
-		from += int64(n)
-		c.send(protocol.Msg{
+		m := protocol.Msg{
 			T:         protocol.STOutput,
 			SessionID: sessionID,
-			Cursor:    from,
-			Data:      data[:n],
+			Cursor:    end,
+			Data:      p.raw,
 			Resync:    resync,
-		})
+		}
+		switch {
+		case cursor > p.from:
+			// c is inside this piece: it was behind when the bytes were read,
+			// so its first frame is the rest of it and is compressed on its own.
+			m.Data = p.raw[cursor-p.from:]
+			if deflate && protocol.WorthCompressing(m.Data) {
+				if z, err := protocol.Deflate(m.Data); err == nil && len(z) < len(m.Data) {
+					m.Data, m.Z = z, true
+				}
+			}
+		case deflate && p.z != nil:
+			m.Data, m.Z = p.z, true
+		}
 		resync = false
-		data = data[n:]
+		c.send(m)
 	}
 }
 
@@ -1041,13 +1174,17 @@ func (h *Hub) removeClient(c *client) {
 		if hadController {
 			now := time.Now()
 			w.drop(now)
-			w.giveAway(now, h.idle)
 
 			// The departing client is still in the viewer list, so it must come
 			// out before the role frames are built: a closed connection is not
 			// sent anything, and the machine's own window — which may have just
-			// been given the lease — must not be listed twice.
+			// been given the lease — must not be listed twice. It must come out
+			// before the lease is given away for the same reason: the machine's
+			// own window owns a lease, and giving it back to a connection that
+			// has just gone would leave the shell controlled by nobody on
+			// screen.
 			w.removeViewer(c)
+			w.giveAway(now, h.idle)
 			freedList = append(freedList, freed{id: id, epoch: w.epoch})
 		}
 		if wasViewer {
@@ -1068,7 +1205,73 @@ func (h *Hub) removeClient(c *client) {
 // broadcastSessions pushes the full list to everyone. It is sent on every
 // change rather than diffed: the list is small, and a client that receives it
 // wholesale cannot drift out of order with the host.
+// SessionsQuiet is the longest a client waits for a session list that a status
+// change prompted. The first change in a quiet moment goes out at once, so a
+// client that has just asked for a shell sees it arrive; everything that changes
+// inside the window that follows is answered by one send at the end of it.
+// Twenty agents reporting progress once a second become four lists a second
+// rather than twenty, and the rows are no less current than the reports behind
+// them.
+//
+// It is exported because it is a promise about the wire, not an implementation
+// detail: a client that decides a row has "settled" — a test, or a rule about
+// when to stop watching — has to outwait this, or it will call a name final a
+// moment before the frame that changes it.
+const SessionsQuiet = 250 * time.Millisecond
+
+// broadcastSessions tells every client what the machine is running, collapsing
+// a burst of changes into one send.
+// broadcastSessions tells every client what the machine is running, now. It is
+// what a client's own command answers with — a rename, a claim, a close — where
+// the thing the person just did has to come back to them.
 func (h *Hub) broadcastSessions() {
+	h.mu.Lock()
+	if h.sessionsTimer != nil {
+		// A list is already scheduled for the end of a quiet window. This change
+		// goes out ahead of it, so the scheduled one has nothing left to say.
+		h.sessionsTimer.Stop()
+		h.sessionsTimer = nil
+	}
+	h.sessionsAt = time.Now()
+	h.mu.Unlock()
+	h.sendSessions()
+}
+
+// broadcastSessionsSoon is for what the machine says about itself rather than
+// what a person asked for: a report, a directory, a foreground program. Those
+// arrive continuously — a fleet of agents reports progress once a second — and
+// each one used to hand every client a full list. The first change in a quiet
+// moment still goes out at once; the rest of the burst is answered by one send
+// at the end of it.
+//
+// The distinction matters: coalescing a *command* would leave a rename's echo
+// up to a window late, which is a person watching their own keystroke do
+// nothing.
+func (h *Hub) broadcastSessionsSoon() {
+	h.mu.Lock()
+	if h.sessionsTimer != nil {
+		// A send is already scheduled: it will carry this change too.
+		h.mu.Unlock()
+		return
+	}
+	if wait := SessionsQuiet - time.Since(h.sessionsAt); wait > 0 {
+		h.sessionsTimer = time.AfterFunc(wait, func() {
+			h.mu.Lock()
+			h.sessionsTimer = nil
+			h.sessionsAt = time.Now()
+			h.mu.Unlock()
+			h.sendSessions()
+		})
+		h.mu.Unlock()
+		return
+	}
+	h.sessionsAt = time.Now()
+	h.mu.Unlock()
+	h.sendSessions()
+}
+
+// sendSessions builds one list and hands it to every connected client.
+func (h *Hub) sendSessions() {
 	sessions := h.listSummaries()
 	h.mu.Lock()
 	cs := make([]*client, 0, len(h.clients))
@@ -1085,8 +1288,6 @@ func (h *Hub) broadcastSessions() {
 
 func (h *Hub) listSummaries() []protocol.Summary {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
 	sessions := h.mgr.List()
 	out := make([]protocol.Summary, 0, len(sessions))
 	for _, s := range sessions {
@@ -1098,7 +1299,36 @@ func (h *Hub) listSummaries() []protocol.Summary {
 		}
 		out = append(out, h.summaryLocked(s))
 	}
+	recovered := h.mgr.Restored()
+	h.mu.Unlock()
+
+	// The shells a restart took come after the live ones: a recoverable row is an
+	// offer, not a peer of a running shell, and putting them last keeps the live
+	// rows in the order every client already agrees on.
+	for _, r := range recovered {
+		out = append(out, restoredSummary(r))
+	}
+	// Record where these shells stand, outside the hub's lock: this reaches a
+	// file, and no client's list should wait on a disk.
+	h.mgr.Touch(out)
 	return out
+}
+
+// restoredSummary renders a record as a row: a shell that is not running, with
+// the shape it had, marked so a client can offer to open it again under the
+// same id.
+func restoredSummary(r session.Record) protocol.Summary {
+	return protocol.Summary{
+		SessionID:   r.ID,
+		Cwd:         r.Cwd,
+		Title:       r.Title,
+		Shell:       r.Shell,
+		Cols:        r.Cols,
+		Rows:        r.Rows,
+		Alive:       false,
+		Recoverable: true,
+		CreatedAt:   r.CreatedAt.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 // announce lets session lists name a session: its create answer is on the wire,

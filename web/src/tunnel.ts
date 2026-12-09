@@ -29,6 +29,8 @@ export interface TunnelMachine {
 
 export interface TunnelFrame {
   t: string
+  /** Tunnel protocol version, on auth, open, accept and welcome. */
+  v?: number
   /** Client-side stream id, allocated by the client. */
   stream?: number
   /** Target machine, only on `open`. */
@@ -39,6 +41,74 @@ export interface TunnelFrame {
   token?: string
   code?: string
   message?: string
+}
+
+// ------------------------------------------------------- v2 data channel
+//
+// Mirror of internal/tunnel/dataframe.go. A stream that agreed version 2 puts
+// a terminal's output on a binary message: a fixed header and the bytes
+// themselves, with neither JSON nor base64 around them. Everything else stays
+// a JSON frame, because the stream still carries attach, role and list frames.
+
+/** The only kind a binary data message carries today. */
+export const DATA_KIND = 1
+
+/** Data flags, one bit each. */
+export const DATA_FLAG = {
+  truncated: 1,
+  resync: 2,
+  zlib: 4,
+} as const
+
+const DATA_HEADER_FIXED = 15
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+export interface DecodedData {
+  stream: number
+  sessionId: string
+  cursor: number
+  flags: number
+  bytes: Uint8Array
+}
+
+/** Encode one binary data message. */
+export function encodeDataFrame(
+  stream: number,
+  sessionId: string,
+  cursor: number,
+  flags: number,
+  bytes: Uint8Array,
+): ArrayBuffer | null {
+  const sid = encoder.encode(sessionId)
+  if (sid.length > 255) return null
+  const buf = new Uint8Array(DATA_HEADER_FIXED + sid.length + bytes.length)
+  const view = new DataView(buf.buffer)
+  view.setUint8(0, DATA_KIND)
+  view.setUint32(1, stream)
+  view.setBigInt64(5, BigInt(Math.trunc(cursor)))
+  view.setUint8(13, flags)
+  view.setUint8(14, sid.length)
+  buf.set(sid, DATA_HEADER_FIXED)
+  buf.set(bytes, DATA_HEADER_FIXED + sid.length)
+  return buf.buffer
+}
+
+/** Decode a binary data message, or return null for anything else. */
+export function decodeDataFrame(buf: ArrayBuffer): DecodedData | null {
+  if (buf.byteLength < DATA_HEADER_FIXED) return null
+  const view = new DataView(buf)
+  if (view.getUint8(0) !== DATA_KIND) return null
+  const n = view.getUint8(14)
+  if (buf.byteLength < DATA_HEADER_FIXED + n) return null
+  const bytes = new Uint8Array(buf)
+  return {
+    stream: view.getUint32(1),
+    cursor: Number(view.getBigInt64(5)),
+    flags: view.getUint8(13),
+    sessionId: decoder.decode(bytes.subarray(DATA_HEADER_FIXED, DATA_HEADER_FIXED + n)),
+    bytes: bytes.subarray(DATA_HEADER_FIXED + n),
+  }
 }
 
 /** The relay's own error codes we react to by name. */

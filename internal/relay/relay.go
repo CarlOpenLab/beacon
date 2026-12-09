@@ -410,21 +410,30 @@ func (r *Relay) headerToken(rq *http.Request) string {
 // frame must be an auth frame; anything else — including silence past the
 // deadline — closes the socket. The token never travels in the URL, so it
 // cannot leak through access logs or browser history.
-func (r *Relay) authenticateClient(ctx context.Context, conn *websocket.Conn) (Grant, string) {
+func (r *Relay) authenticateClient(ctx context.Context, conn *websocket.Conn) (Grant, int, string) {
 	authCtx, cancel := context.WithTimeout(ctx, tunnel.AuthTimeoutMS*time.Millisecond)
 	defer cancel()
 	f, err := readFrame(authCtx, conn)
 	if err != nil {
-		return Grant{}, "no credential"
+		return Grant{}, 0, "no credential"
 	}
 	if f.T != tunnel.TAuth {
-		return Grant{}, "expected auth frame, got " + f.T
+		return Grant{}, 0, "expected auth frame, got " + f.T
 	}
 	g, ok := r.token.Grant(f.Token)
 	if !ok {
-		return Grant{}, "bad token"
+		return Grant{}, 0, "bad token"
 	}
-	return g, ""
+	// A client older than the version field speaks version 1, which is what it
+	// does today. A newer one is taken at this relay's ceiling.
+	v := f.V
+	if v < 1 {
+		v = 1
+	}
+	if v > tunnel.Version {
+		v = tunnel.Version
+	}
+	return g, v, ""
 }
 
 // ---------------------------------------------------------------- endpoints
@@ -468,10 +477,15 @@ func (r *Relay) ServeAgent(w http.ResponseWriter, rq *http.Request) {
 			Message: "expected agent.hello"})
 		return
 	}
-	if hello.V != tunnel.Version {
-		_ = writeFrame(ctx, conn, tunnel.Frame{T: tunnel.TError, Code: tunnel.ErrBadRequest,
-			Message: "unsupported tunnel version"})
-		return
+	if hello.V < 1 {
+		// A member older than the version field never sent one; version 1 is
+		// what it speaks. A newer member is accepted at this relay's ceiling:
+		// the stream's own version is the lower of the two ends', so nothing
+		// here has to refuse a peer for being ahead.
+		hello.V = 1
+	}
+	if hello.V > tunnel.Version {
+		hello.V = tunnel.Version
 	}
 
 	// The same running daemon reached under two enrolled ids is one machine,
@@ -502,6 +516,7 @@ func (r *Relay) ServeAgent(w http.ResponseWriter, rq *http.Request) {
 		id:      id,
 		name:    hello.MachineName,
 		host:    hello.Host,
+		v:       hello.V,
 		conn:    conn,
 		out:     make(chan tunnel.Frame, outboundQueue),
 		done:    make(chan struct{}),
@@ -598,8 +613,9 @@ func (r *Relay) ServeClient(w http.ResponseWriter, rq *http.Request) {
 
 	ctx := rq.Context()
 	viaFrame := false
+	version := 1
 	if header == "" {
-		g, why := r.authenticateClient(ctx, conn)
+		g, v, why := r.authenticateClient(ctx, conn)
 		if why != "" {
 			r.lim.fail(ip)
 			r.log.Printf("relay: rejected client from %s: %s", ip, why)
@@ -608,6 +624,7 @@ func (r *Relay) ServeClient(w http.ResponseWriter, rq *http.Request) {
 			return
 		}
 		grant = g
+		version = v
 		viaFrame = true
 	}
 	r.lim.ok(ip)
@@ -618,6 +635,7 @@ func (r *Relay) ServeClient(w http.ResponseWriter, rq *http.Request) {
 		out:     make(chan tunnel.Frame, outboundQueue),
 		done:    make(chan struct{}),
 		grant:   grant,
+		v:       version,
 		streams: map[uint32]*stream{},
 	}
 
@@ -702,11 +720,19 @@ func (r *Relay) handleOpen(c *clientConn, f tunnel.Frame) {
 		return
 	}
 
+	// The stream speaks the lower of its two ends' versions. Neither side has
+	// to degrade on its own: an old member or an old client makes a v1 stream,
+	// so a mixed fleet is v1 and nothing has to be refused.
+	v := min(m.v, c.v)
+	if v < 1 {
+		v = 1
+	}
+
 	ms := r.allocStream()
 	c.addStream(f.Stream, m, ms)
 	m.addStream(ms, c, f.Stream)
 
-	if !m.send(tunnel.Frame{T: tunnel.TOpen, Stream: ms}) {
+	if !m.send(tunnel.Frame{T: tunnel.TOpen, Stream: ms, V: v}) {
 		// The member is wedged. Undo both sides and tell the client rather than
 		// leaving it waiting for an accept that will never come.
 		m.dropStream(ms)
@@ -714,13 +740,21 @@ func (r *Relay) handleOpen(c *clientConn, f tunnel.Frame) {
 		c.send(errFrame(tunnel.ErrMachineOffline, "machine "+f.Machine+" is not responding", f.Stream))
 		return
 	}
-	c.send(tunnel.Frame{T: tunnel.TAccept, Machine: f.Machine, Stream: f.Stream})
+	c.send(tunnel.Frame{T: tunnel.TAccept, Machine: f.Machine, Stream: f.Stream, V: v})
 }
 
 func (r *Relay) routeFromClient(c *clientConn, f tunnel.Frame) {
 	owner, ok := c.stream(f.Stream)
 	if !ok {
 		c.send(errFrame(tunnel.ErrBadRequest, "unknown stream", f.Stream))
+		return
+	}
+	if f.Binary {
+		if !tunnel.SetDataStream(f.Raw, owner.memberStream) {
+			c.send(errFrame(tunnel.ErrBadRequest, "not a data frame", f.Stream))
+			return
+		}
+		owner.member.send(tunnel.Frame{T: tunnel.TData, Stream: owner.memberStream, Binary: true, Raw: f.Raw})
 		return
 	}
 	owner.member.send(tunnel.Frame{T: tunnel.TData, Stream: owner.memberStream, Payload: f.Payload})
@@ -807,11 +841,20 @@ func errFrame(code, msg string, stream uint32) tunnel.Frame {
 	return tunnel.Frame{T: tunnel.TError, Code: code, Message: msg, Stream: stream}
 }
 
+// readFrame reads one message. A binary message is a v2 data frame: the relay
+// takes only its stream and keeps the rest as bytes it never interprets.
 func readFrame(ctx context.Context, conn *websocket.Conn) (tunnel.Frame, error) {
 	var f tunnel.Frame
-	_, data, err := conn.Read(ctx)
+	typ, data, err := conn.Read(ctx)
 	if err != nil {
 		return f, err
+	}
+	if typ == websocket.MessageBinary {
+		stream, ok := tunnel.DataStream(data)
+		if !ok {
+			return f, errNotDataFrame
+		}
+		return tunnel.Frame{T: tunnel.TData, Stream: stream, Binary: true, Raw: data}, nil
 	}
 	if err := json.Unmarshal(data, &f); err != nil {
 		return f, err
@@ -819,13 +862,20 @@ func readFrame(ctx context.Context, conn *websocket.Conn) (tunnel.Frame, error) 
 	return f, nil
 }
 
+// errNotDataFrame is a peer sending binary the relay cannot route. It ends the
+// link: unlike a text frame with a bad field, there is nothing to answer.
+var errNotDataFrame = errors.New("relay: binary message is not a data frame")
+
 func writeFrame(ctx context.Context, conn *websocket.Conn, f tunnel.Frame) error {
+	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	if f.Binary {
+		return conn.Write(wctx, websocket.MessageBinary, f.Raw)
+	}
 	b, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
-	wctx, cancel := context.WithTimeout(ctx, writeTimeout)
-	defer cancel()
 	return conn.Write(wctx, websocket.MessageText, b)
 }
 
@@ -867,6 +917,10 @@ type member struct {
 	id   string
 	name string
 	host protocol.Host
+	// v is the tunnel version this member advertised, capped at this relay's
+	// own. It is one input to every stream's version; the relay never picks a
+	// version on its own.
+	v    int
 	conn *websocket.Conn
 	out  chan tunnel.Frame
 	done chan struct{}
@@ -910,6 +964,15 @@ func (m *member) forwardToClient(f tunnel.Frame) {
 	ref, ok := m.streams[f.Stream]
 	m.mu.Unlock()
 	if !ok {
+		return
+	}
+	if f.Binary {
+		// Only the stream number changes on the way across: the bytes after it
+		// are the two endpoints' business, and the relay has never read them.
+		if !tunnel.SetDataStream(f.Raw, ref.clientStream) {
+			return
+		}
+		ref.client.send(tunnel.Frame{T: tunnel.TData, Machine: m.id, Stream: ref.clientStream, Binary: true, Raw: f.Raw})
 		return
 	}
 	ref.client.send(tunnel.Frame{
@@ -962,6 +1025,9 @@ type clientConn struct {
 	done  chan struct{}
 	once  sync.Once
 	grant Grant
+	// v is the version the client advertised in its auth frame; 1 for one that
+	// predates the field.
+	v int
 
 	mu      sync.Mutex
 	streams map[uint32]*stream

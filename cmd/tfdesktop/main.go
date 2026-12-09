@@ -120,7 +120,10 @@ func main() {
 	// machine that looks joined but answers nothing.
 	var startupErr error
 
-	f := newFleet(ctx, log.Default())
+	f := newFleetKeepingSessions(ctx, log.Default(),
+		// The window's shells are written down beside tfd's, not in the same file:
+		// two hubs on one host must not each offer back the other's rows.
+		filepath.Join(settings.Dir(), "sessions-desktop.json"))
 	f.addr = o.addr
 	f.webDir = o.webDir
 
@@ -212,6 +215,8 @@ func main() {
 			Content:         ui.View(app.view),
 		}))
 		win.OnClosed(func() {
+			// The frame that would have flushed the arrangement is not coming.
+			app.saveLayoutNow()
 			stop()
 			mygo.App.Quit()
 		})

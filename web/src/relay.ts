@@ -5,9 +5,19 @@
 // protocol the daemon has always spoken. The relay passes `payload` through
 // without reading it, so nothing here knows what a "session" or a "cursor" is.
 
-import type { Msg } from './protocol'
+import { decodeData, encodeBytes, type Msg } from './protocol'
 import type { Connector, Link, LinkHandlers } from './link'
-import { fromBase64, TF, TFERR, toBase64, type TunnelFrame, type TunnelMachine } from './tunnel'
+import {
+  DATA_FLAG,
+  decodeDataFrame,
+  encodeDataFrame,
+  fromBase64,
+  TF,
+  TFERR,
+  toBase64,
+  type TunnelFrame,
+  type TunnelMachine,
+} from './tunnel'
 
 const MIN_BACKOFF = 500
 const MAX_BACKOFF = 10_000
@@ -20,6 +30,8 @@ interface StreamEntry {
   /** Assigned by `open`; 0 while the machine is offline and we are waiting. */
   stream: number
   accepted: boolean
+  /** Tunnel version the relay agreed for this stream; 1 until told otherwise. */
+  v: number
 }
 
 export interface RelayOptions {
@@ -110,7 +122,7 @@ export class RelayConnection {
       } else this.flush()
       return existing
     }
-    const entry: StreamEntry = { machineId, handlers, stream: 0, accepted: false }
+    const entry: StreamEntry = { machineId, handlers, stream: 0, accepted: false, v: 1 }
     this.byMachine.set(machineId, entry)
     this.flush()
     return entry
@@ -151,6 +163,15 @@ export class RelayConnection {
 
   private sendOn(entry: StreamEntry, msg: Msg): boolean {
     if (!entry.accepted || !entry.stream) return false
+    if (entry.v >= 2 && msg.t === 'input' && msg.data) {
+      let flags = 0
+      if (msg.z) flags |= DATA_FLAG.zlib
+      const frame = encodeDataFrame(entry.stream, msg.sessionId ?? '', 0, flags, decodeData(msg.data))
+      if (frame && this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(frame)
+        return true
+      }
+    }
     return this.raw({ t: TF.data, stream: entry.stream, payload: toBase64(JSON.stringify(msg)) })
   }
 
@@ -158,6 +179,29 @@ export class RelayConnection {
     if (this.ws?.readyState !== WebSocket.OPEN) return false
     this.ws.send(JSON.stringify(frame))
     return true
+  }
+
+  /**
+   * A binary message is a v2 data frame: a session's output with the header
+   * off. It reaches the page as the same `output` message the JSON form gave
+   * it, because everything above this line speaks the session protocol and
+   * nothing there should know which envelope it arrived in.
+   */
+  private handleBinary(buf: ArrayBuffer): void {
+    const d = decodeDataFrame(buf)
+    if (!d) return
+    const entry = this.byStream.get(d.stream)
+    if (!entry) return
+    const msg: Msg = {
+      t: 'output',
+      sessionId: d.sessionId,
+      cursor: d.cursor,
+      data: encodeBytes(d.bytes),
+      z: (d.flags & DATA_FLAG.zlib) !== 0,
+      resync: (d.flags & DATA_FLAG.resync) !== 0,
+      truncated: (d.flags & DATA_FLAG.truncated) !== 0,
+    }
+    entry.handlers.message(msg)
   }
 
   // ------------------------------------------------------------ transport
@@ -176,18 +220,22 @@ export class RelayConnection {
 
     ws.onopen = () => {
       // The token travels in the first frame, never in the URL: a query string
-      // would land in access logs and browser history.
-      this.raw({ t: TF.auth, token: this.opts.token })
+      // would land in access logs and browser history. The version is our own;
+      // the relay answers each stream with the lower of both ends'.
+      this.raw({ t: TF.auth, token: this.opts.token, v: 2 })
     }
     ws.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return
-      let frame: TunnelFrame
-      try {
-        frame = JSON.parse(ev.data) as TunnelFrame
-      } catch {
+      if (typeof ev.data === 'string') {
+        let frame: TunnelFrame
+        try {
+          frame = JSON.parse(ev.data) as TunnelFrame
+        } catch {
+          return
+        }
+        this.handle(frame)
         return
       }
-      this.handle(frame)
+      if (ev.data instanceof ArrayBuffer) this.handleBinary(ev.data)
     }
     ws.onerror = () => {
       /* onclose carries the reason */
@@ -236,6 +284,7 @@ export class RelayConnection {
         const entry = this.byStream.get(frame.stream ?? 0)
         if (!entry) return
         entry.accepted = true
+        entry.v = frame.v ?? 1
         entry.handlers.open()
         return
       }

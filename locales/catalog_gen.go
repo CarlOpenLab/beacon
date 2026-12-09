@@ -502,6 +502,20 @@ func (msgs Messages) TabEndProcess() string {
 	return Catalog.Format(msgs.locale, "tab_end_process", nil)
 }
 
+// TabReopen says "在此重开一个 shell"
+// in the language the app shows.
+//
+// The row's button for a shell the machine remembers after a restart.
+func TabReopen() string { return In(i18n.Locale()).TabReopen() }
+
+// TabReopen says "在此重开一个 shell"
+// in the language of msgs.
+//
+// The row's button for a shell the machine remembers after a restart.
+func (msgs Messages) TabReopen() string {
+	return Catalog.Format(msgs.locale, "tab_reopen", nil)
+}
+
 // TabCloseTab says "关闭标签"
 // in the language the app shows.
 //
@@ -812,6 +826,20 @@ func StateEnded() string { return In(i18n.Locale()).StateEnded() }
 // The chip and badge on a shell that has ended.
 func (msgs Messages) StateEnded() string {
 	return Catalog.Format(msgs.locale, "state_ended", nil)
+}
+
+// StateRecoverable says "已结束 · 点开重开"
+// in the language the app shows.
+//
+// The row's word for a shell the machine remembers and can open again.
+func StateRecoverable() string { return In(i18n.Locale()).StateRecoverable() }
+
+// StateRecoverable says "已结束 · 点开重开"
+// in the language of msgs.
+//
+// The row's word for a shell the machine remembers and can open again.
+func (msgs Messages) StateRecoverable() string {
+	return Catalog.Format(msgs.locale, "state_recoverable", nil)
 }
 
 // StateControlling says "控制中"
@@ -1938,6 +1966,34 @@ func SettingsViewerFitNote() string { return In(i18n.Locale()).SettingsViewerFit
 // The terminal pane's note under the viewer-fit switch.
 func (msgs Messages) SettingsViewerFitNote() string {
 	return Catalog.Format(msgs.locale, "settings_viewer_fit_note", nil)
+}
+
+// SettingsReopen says "启动时重开上次的 Shell"
+// in the language the app shows.
+//
+// The terminal pane's switch for reopening the saved layout's shells.
+func SettingsReopen() string { return In(i18n.Locale()).SettingsReopen() }
+
+// SettingsReopen says "启动时重开上次的 Shell"
+// in the language of msgs.
+//
+// The terminal pane's switch for reopening the saved layout's shells.
+func (msgs Messages) SettingsReopen() string {
+	return Catalog.Format(msgs.locale, "settings_reopen", nil)
+}
+
+// SettingsReopenNote says "只重开上次布局里记录的 shell，并沿用原来的 id…"
+// in the language the app shows.
+//
+// The terminal pane's note under the reopen switch.
+func SettingsReopenNote() string { return In(i18n.Locale()).SettingsReopenNote() }
+
+// SettingsReopenNote says "只重开上次布局里记录的 shell，并沿用原来的 id…"
+// in the language of msgs.
+//
+// The terminal pane's note under the reopen switch.
+func (msgs Messages) SettingsReopenNote() string {
+	return Catalog.Format(msgs.locale, "settings_reopen_note", nil)
 }
 
 // SettingsFontSystem says "系统等宽"

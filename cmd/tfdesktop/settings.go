@@ -180,6 +180,9 @@ type settingsWindow struct {
 	// whole of it fits the pane: the inverse of settings.ViewerFitOff, because
 	// the switch reads better as the thing it does.
 	viewerFit bool
+	// reopen is whether the next run opens the shells its saved layout names
+	// instead of offering them as rows.
+	reopen bool
 	// notifyWaiting, notifyDone, notifyError and dockBadge are the notification
 	// switches in the window's own terms: true means the notification happens,
 	// and commit writes the inverse into the fields that name what turns it off.
@@ -250,6 +253,7 @@ func newSettingsWindow(desk *window, store *settings.Store, f *fleet) *settingsW
 		server:        !cur.ServerOff,
 		control:       !cur.ControlOff,
 		viewerFit:     !cur.ViewerFitOff,
+		reopen:        cur.AutoReopen,
 		notifyWaiting: !cur.NotifyWaitingOff,
 		notifyDone:    !cur.NotifyDoneOff,
 		notifyError:   !cur.NotifyErrorOff,
@@ -343,6 +347,7 @@ func (s *settingsWindow) draft() settings.Settings {
 	cur.ServerOff = !s.server
 	cur.ControlOff = !s.control
 	cur.ViewerFitOff = !s.viewerFit
+	cur.AutoReopen = s.reopen
 	cur.Language = normalizeLanguage(s.language)
 	cur.NotifyWaitingOff = !s.notifyWaiting
 	cur.NotifyDoneOff = !s.notifyDone
@@ -579,7 +584,7 @@ func settingsPageMatches(pane int, q string) bool {
 	var keywords []string
 	switch pane {
 	case paneTerminal:
-		keywords = []string{"terminal", "font", "family", "size", "pt", "jetbrains", "menlo", "终端", "字体", "字号"}
+		keywords = []string{"terminal", "font", "family", "size", "pt", "jetbrains", "menlo", "reopen", "restart", "restore", "终端", "字体", "字号", "重开", "重启", "恢复"}
 	case paneRelay:
 		keywords = []string{"relay", "url", "device", "secret", "ca", "cert", "token", "中继", "设备", "密钥", "证书"}
 	case paneServer:
@@ -1126,6 +1131,12 @@ func (s *settingsWindow) terminalPane(c *ui.Context) {
 			ui.Field(c, locales.SettingsViewerFit(), func() {
 				ui.Switch(c, &s.viewerFit).AlignSelf(ui.End).OnChange(func() { s.commit() })
 			}).Description(locales.SettingsViewerFitNote())
+			// Reopening is a choice about the next start, so it applies at
+			// once like the other switches: a person who turns it on expects
+			// the start after this one to be the one it describes.
+			ui.Field(c, locales.SettingsReopen(), func() {
+				ui.Switch(c, &s.reopen).AlignSelf(ui.End).OnChange(func() { s.commit() })
+			}).Description(locales.SettingsReopenNote())
 			// The language applies on the click, like the switches: a person who
 			// picks another language wants to see it, not to look for 应用.
 			lang := languageIndex(s.language)
@@ -1474,6 +1485,7 @@ func (s *settingsWindow) restoreDefaults() {
 	s.server = true
 	s.control = true
 	s.viewerFit = true
+	s.reopen = false
 	s.notifyWaiting = true
 	s.notifyDone = true
 	s.notifyError = true

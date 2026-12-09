@@ -261,14 +261,22 @@ type Summary struct {
 	// Shell is the program the session runs. Clients fall back to it when the
 	// shell has not reported a title yet, so a fresh tab reads as "zsh 2"
 	// rather than a bare session id.
-	Shell      string   `json:"shell,omitempty"`
-	Cols       int      `json:"cols"`
-	Rows       int      `json:"rows"`
-	Alive      bool     `json:"alive"`
-	Cursor     int64    `json:"cursor"`
-	Controller string   `json:"controller,omitempty"`
-	Viewers    []string `json:"viewers,omitempty"`
-	CreatedAt  string   `json:"createdAt"`
+	Shell string `json:"shell,omitempty"`
+	Cols  int    `json:"cols"`
+	Rows  int    `json:"rows"`
+	Alive bool   `json:"alive"`
+	// Recoverable marks a row that is not a running shell but one this machine
+	// had: the daemon restarted, the process did not survive, and the row keeps
+	// the shape it stood in so a client can open another shell there. Cwd, Title,
+	// Shell and the size are the saved ones, and a client that reopens it sends
+	// create with this SessionID — so the tab, the split and any saved layout go
+	// on naming one shell instead of starting a second identity. Never set on the
+	// row of a live session.
+	Recoverable bool     `json:"recoverable,omitempty"`
+	Cursor      int64    `json:"cursor"`
+	Controller  string   `json:"controller,omitempty"`
+	Viewers     []string `json:"viewers,omitempty"`
+	CreatedAt   string   `json:"createdAt"`
 
 	// What the shell is doing, which the daemon follows from the session's own
 	// output: see internal/status. Status is one of idle, working, waiting,
@@ -277,16 +285,28 @@ type Summary struct {
 	// program wants (permission, question, auth); Progress is 0-100 while a
 	// working program reports one, -1 otherwise; Since is when the state began,
 	// in Unix milliseconds.
-	Status   string `json:"status,omitempty"`
-	Unread   bool   `json:"unread,omitempty"`
-	Message  string `json:"message,omitempty"`
-	Kind     string `json:"kind,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Unread  bool   `json:"unread,omitempty"`
+	Message string `json:"message,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	// App is the stable program identifier the winning 7501 record belongs to
+	// ("cargo", "terraform", "claude-code"), inherited from its nearest
+	// ancestor that named one. It is an identifier for grouping, not a label;
+	// Title is the label.
+	App      string `json:"app,omitempty"`
 	Progress int    `json:"progress,omitempty"`
 	Since    int64  `json:"since,omitempty"`
 	// Process is the program in the foreground of the pane — "zsh" at a prompt,
 	// "claude" while an agent runs — which the daemon reads from the terminal's
 	// own process group. Empty on a host that cannot say.
 	Process string `json:"process,omitempty"`
+	// ExitCode is the code the last command finished with, as the shell's own
+	// integration reported it (OSC 133;D), and HasExit says whether one was
+	// reported at all. Zero means "succeeded", not "nobody said": a client that
+	// shows the code checks HasExit first. Absent on a shell with no integration,
+	// which is most shells until a profile enables it.
+	ExitCode int  `json:"exitCode,omitempty"`
+	HasExit  bool `json:"hasExit,omitempty"`
 	// Branch is the git branch of the directory the shell stands in, read from
 	// the checkout's HEAD. Empty outside a repository, and for a host too old
 	// to look. A detached HEAD reports the short commit instead.

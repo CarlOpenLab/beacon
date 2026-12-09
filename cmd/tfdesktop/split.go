@@ -174,6 +174,7 @@ func (w *window) insertSplit(on *tab, leaf *splitNode, side bool) {
 	w.focus = leaf
 	w.zoomed = false
 	ws.split, ws.focus, ws.zoomed = w.split, w.focus, false
+	w.noteLayout()
 }
 
 // closeTabOnScreen closes the tab that has the keyboard: ⌘W and the card's ×
@@ -228,6 +229,7 @@ func (w *window) collapseLeaf(n *splitNode, settle bool) {
 	if settle {
 		w.settleSplit()
 	}
+	w.noteLayout()
 }
 
 // workspaceLeaves are a workspace's panes, in the order the body draws them.
@@ -526,6 +528,7 @@ func (w *window) splitGap(c *ui.Context, pal *uitokens.Palette, n *splitNode, pc
 		}
 		if size > 0 {
 			n.pct = min(max(pct+delta/size*100, 12), 88)
+			w.noteLayout()
 		}
 	}
 	if d.DoubleClicked() {
@@ -567,6 +570,7 @@ func (w *window) zoomFocused() {
 	if w.ws != nil {
 		w.ws.zoomed = w.zoomed
 	}
+	w.noteLayout()
 	w.invalidate()
 }
 

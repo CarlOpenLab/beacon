@@ -47,6 +47,11 @@ type Options struct {
 	// Ignored when Hub is set: that hub already carries the switch, and its owner
 	// is whoever built it.
 	ControlOff bool
+	// SessionsFile is where the hub this package builds writes down its shells,
+	// so a start after a restart can offer them back. Empty writes nothing down.
+	// Ignored when Hub is set, for the same reason as ControlOff: the hub's own
+	// owner decided where its memory lives.
+	SessionsFile string
 }
 
 // Server is a bound, not yet necessarily serving, Beacon host.
@@ -82,6 +87,7 @@ func New(opts Options) (*Server, error) {
 			OriginPatterns: opts.OriginPatterns,
 			IdleTimeout:    opts.IdleTimeout,
 			ControlOff:     opts.ControlOff,
+			SessionsFile:   opts.SessionsFile,
 		})
 	}
 

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/CarlOpenLab/beacon/internal/hub"
 	"github.com/CarlOpenLab/beacon/locales"
 )
 
@@ -133,9 +134,9 @@ func TestAPressElsewhereCommitsTheName(t *testing.T) {
 		t.Fatalf("the hub names the shell %q, want the name that was typed", named)
 	}
 	// And the tab reads it, which is the person who typed it seeing it land.
-	if got := tb.name(); got != "build box" {
-		t.Fatalf("the tab reads %q, want the name it was given", got)
-	}
+	// That is the hub's answer arriving on this window's wire, so it is waited
+	// for rather than read: the hub has the name before any client does.
+	drainFor(t, w, func() bool { return tb.name() == "build box" })
 }
 
 // A field nobody typed into names nothing: the press that lets go of it leaves
@@ -181,6 +182,11 @@ func TestAnUntouchedFieldNamesNothing(t *testing.T) {
 // console title a moment after it starts, and a test that captures the name
 // before that frame would see the name change under it for a reason that has
 // nothing to do with a rename.
+//
+// The quiet it wants has to outlast hub.SessionsQuiet: a status change is
+// collapsed with the ones after it, so a name can arrive a whole window after
+// the program wrote it. A settle that only waits the window's own length calls
+// the name final a moment before the frame that changes it.
 func settleName(t *testing.T, w *window, tb *tab) {
 	t.Helper()
 	last := tb.name()
@@ -193,7 +199,7 @@ func settleName(t *testing.T, w *window, tb *tab) {
 			last = now
 			stable = time.Now()
 		}
-		if time.Since(stable) >= 250*time.Millisecond {
+		if time.Since(stable) >= 2*hub.SessionsQuiet {
 			return
 		}
 	}

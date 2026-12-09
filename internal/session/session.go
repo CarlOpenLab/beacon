@@ -134,6 +134,12 @@ func Start(id string, cols, rows int, cwd, shell string) (*Session, error) {
 		shell:         path,
 	}
 	s.st = status.New(s.notifyStatus)
+	// A program may ask its terminal which states it supports (OSC 7501;?).
+	// This process is the terminal, so the answer goes back down the PTY; it
+	// contains nothing from any report, which is the only thing written back.
+	s.st.SetReply(func(reply string) {
+		_, _ = s.pty.Write([]byte(reply))
+	})
 	// The first summary already names the branch: a row that waits for the
 	// foreground poll to fill its second line would flash its absence.
 	s.checkBranch()
@@ -362,17 +368,26 @@ func (s *Session) SetTitle(title string) {
 // LiveCwd is the directory the shell stands in now, which is not the directory
 // it was started in: a shell that has been cd'd elsewhere since is in that
 // other place, and a client opening a second shell beside it wants that place.
-// It falls back to the directory the session was started in when the platform
-// cannot say where a process stands, and to "" when there is neither.
+//
+// The kernel is asked first, because it is the shell's own account of where it
+// stands and needs no cooperation. Where the platform cannot read a process's
+// directory, the shell's OSC 7 report is what is left — a shell that narrates
+// its prompt knows where it is even when the machine cannot look. It falls back
+// to the directory the session was started in when there is neither, and to ""
+// when there is nothing at all.
 func (s *Session) LiveCwd() string {
 	s.mu.Lock()
-	pid, started := s.pid, s.cwd
+	pid, started, st := s.pid, s.cwd, s.st
 	s.mu.Unlock()
-	if pid <= 0 {
-		return started
+	if pid > 0 {
+		if live := liveCwd(pid); live != "" {
+			return live
+		}
 	}
-	if live := liveCwd(pid); live != "" {
-		return live
+	if st != nil {
+		if said := st.Snapshot().Cwd; said != "" && dirUsable(said) {
+			return said
+		}
 	}
 	return started
 }
@@ -381,11 +396,14 @@ func (s *Session) LiveCwd() string {
 func (s *Session) Summary() protocol.Summary {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// A name given with a rename is the name; when there is none, the title the
-	// program set on the terminal (OSC 0/2) is what the row should read — that
-	// is how an agent names the task it is on. An empty title from both leaves
-	// the clients their own fallback.
 	title := s.title
+	// The directory is asked for here, per row: a row that says where a shell
+	// stands has to be right when it is read, because a split opened from that
+	// row continues in that directory. It is a syscall of a couple of
+	// microseconds — readlink on Linux, proc_pidinfo on macOS — and the list is
+	// built a handful of times a second rather than per byte of output, so it is
+	// not the hot path it looks like. The count of those builds is what
+	// broadcastSessions collapses; this stays.
 	if s.alive && s.pid > 0 {
 		if live := liveCwd(s.pid); live != "" && !sameDir(live, s.cwd) {
 			s.cwd = live
@@ -416,8 +434,11 @@ func (s *Session) Summary() protocol.Summary {
 		sum.Unread = snap.Unread
 		sum.Message = snap.Message
 		sum.Kind = snap.Kind
+		sum.App = snap.App
 		sum.Progress = snap.Progress
 		sum.Process = snap.Process
+		sum.ExitCode = snap.ExitCode
+		sum.HasExit = snap.HasExit
 		if !snap.Since.IsZero() {
 			sum.Since = snap.Since.UnixMilli()
 		}

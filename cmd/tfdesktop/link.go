@@ -257,8 +257,18 @@ func (l *link) resize(id string, cols, rows int) {
 // from names a live session of that machine's whose working directory the new
 // shell opens in; see protocol.Msg.From.
 func (l *link) create(cols, rows int, cwd, shell, from string) {
+	l.createAs("", "", cols, rows, cwd, shell, from)
+}
+
+// createAs is create under a name the client already knows. Reopening a shell a
+// restart took keeps the id its row, its tab and — later — its saved layout
+// name, so the new shell is the old one continued rather than a second identity
+// appearing beside it. title is the name the row was showing; the hub keeps it
+// as the shell's own title, the way a rename would.
+func (l *link) createAs(id, title string, cols, rows int, cwd, shell, from string) {
 	l.sendMsg(protocol.Msg{
-		T: protocol.CTCreate, Cols: cols, Rows: rows, Cwd: cwd, Shell: shell, From: from,
+		T: protocol.CTCreate, SessionID: id, Title: title,
+		Cols: cols, Rows: rows, Cwd: cwd, Shell: shell, From: from,
 	})
 }
 

@@ -266,7 +266,7 @@ func (c *Client) connect(ctx context.Context) error {
 
 	// The token travels in the first frame, never in the URL: a query string
 	// ends up in access logs, proxy logs and browser history.
-	if !c.raw(tunnel.Frame{T: tunnel.TAuth, Token: c.token}) {
+	if !c.raw(tunnel.Frame{T: tunnel.TAuth, Token: c.token, V: tunnel.Version}) {
 		return errors.New("relay: auth frame not sent")
 	}
 
@@ -294,7 +294,7 @@ func (c *Client) connect(ctx context.Context) error {
 // answer about the token and is then nil: the loop carries on without it.
 func (c *Client) readLoop(ws *websocket.Conn, first chan<- welcome) {
 	for {
-		_, b, err := ws.Read(context.Background())
+		msgType, b, err := ws.Read(context.Background())
 		if err != nil {
 			if first != nil {
 				first <- welcome{error: "connection closed before the relay answered"}
@@ -303,7 +303,13 @@ func (c *Client) readLoop(ws *websocket.Conn, first chan<- welcome) {
 			return
 		}
 		var f tunnel.Frame
-		if err := json.Unmarshal(b, &f); err != nil {
+		if msgType == websocket.MessageBinary {
+			stream, ok := tunnel.DataStream(b)
+			if !ok {
+				continue
+			}
+			f = tunnel.Frame{T: tunnel.TData, Stream: stream, Binary: true, Raw: b}
+		} else if err := json.Unmarshal(b, &f); err != nil {
 			continue
 		}
 		if first != nil {
@@ -377,15 +383,33 @@ func (c *Client) handle(f tunnel.Frame) {
 		c.flush()
 	case tunnel.TAccept:
 		if s := c.streamOf(f.Stream); s != nil {
-			s.accept()
+			s.accept(f.V)
 			s.handlers.Open()
 		}
 	case tunnel.TData:
-		if s := c.streamOf(f.Stream); s != nil {
-			var m protocol.Msg
-			if err := json.Unmarshal(f.Payload, &m); err == nil {
-				s.handlers.Frame(m)
+		s := c.streamOf(f.Stream)
+		if s == nil {
+			return
+		}
+		if f.Binary {
+			d, err := tunnel.ParseData(f.Raw)
+			if err != nil {
+				return
 			}
+			s.handlers.Frame(protocol.Msg{
+				T:         protocol.STOutput,
+				SessionID: d.SessionID,
+				Cursor:    d.Cursor,
+				Data:      d.Payload,
+				Z:         d.Compressed(),
+				Resync:    d.Resync(),
+				Truncated: d.Truncated(),
+			})
+			return
+		}
+		var m protocol.Msg
+		if err := json.Unmarshal(f.Payload, &m); err == nil {
+			s.handlers.Frame(m)
 		}
 	case tunnel.TClose:
 		if s := c.streamOf(f.Stream); s != nil {
@@ -468,12 +492,16 @@ func (c *Client) startWriter(ws *websocket.Conn) {
 			case <-done:
 				return
 			case f := <-out:
-				b, err := json.Marshal(f)
-				if err != nil {
-					continue
-				}
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				err = ws.Write(ctx, websocket.MessageText, b)
+				var err error
+				if f.Binary {
+					err = ws.Write(ctx, websocket.MessageBinary, f.Raw)
+				} else {
+					var b []byte
+					if b, err = json.Marshal(f); err == nil {
+						err = ws.Write(ctx, websocket.MessageText, b)
+					}
+				}
 				cancel()
 				if err != nil {
 					c.linkDown(ws, "中继写入失败")
@@ -581,6 +609,9 @@ type Stream struct {
 	stream   uint32
 	accepted bool
 	closed   bool
+	// v is the tunnel version the relay agreed for this stream. 2 carries the
+	// frames that scale with typing as binary; everything else stays JSON.
+	v int
 }
 
 // number is the stream's id on the wire, 0 before it is opened.
@@ -601,10 +632,12 @@ func (s *Stream) rename(number uint32) {
 	s.mu.Unlock()
 }
 
-// accept records that the relay has routed this stream, so frames may flow.
-func (s *Stream) accept() {
+// accept records that the relay has routed this stream, so frames may flow,
+// and the version it agreed with the machine at the other end.
+func (s *Stream) accept(v int) {
 	s.mu.Lock()
 	s.accepted = true
+	s.v = v
 	s.mu.Unlock()
 }
 
@@ -612,10 +645,19 @@ func (s *Stream) accept() {
 // out; a frame that did not is one the caller still holds.
 func (s *Stream) Send(m protocol.Msg) bool {
 	s.mu.Lock()
-	stream, ok := s.stream, s.accepted && !s.closed
+	stream, ok, v := s.stream, s.accepted && !s.closed, s.v
 	s.mu.Unlock()
 	if !ok {
 		return false
+	}
+	if v >= 2 && m.T == protocol.CTInput {
+		var flags uint8
+		if m.Z {
+			flags |= tunnel.FlagZlib
+		}
+		if b, ok := tunnel.EncodeData(stream, m.SessionID, 0, flags, m.Data); ok {
+			return s.client.raw(tunnel.Frame{T: tunnel.TData, Stream: stream, Binary: true, Raw: b})
+		}
 	}
 	payload, err := json.Marshal(m)
 	if err != nil {
