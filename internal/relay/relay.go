@@ -523,6 +523,15 @@ func (r *Relay) ServeAgent(w http.ResponseWriter, rq *http.Request) {
 		streams: map[uint32]*streamRef{},
 	}
 
+	// The welcome is queued before this link becomes visible to clients. A
+	// client may open a stream the moment the roster says the member is
+	// online, and an open queued ahead of the welcome makes the member read a
+	// routing frame while it is still waiting to be welcomed — which it
+	// answers by dropping a link that was fine.
+	if !m.send(tunnel.Frame{T: tunnel.TAgentWelcome, V: tunnel.Version, MachineID: id}) {
+		return
+	}
+
 	// Replace a stale link for the same member: a reconnect can overlap the old
 	// socket before the relay has noticed it died.
 	r.mu.Lock()
@@ -546,10 +555,6 @@ func (r *Relay) ServeAgent(w http.ResponseWriter, rq *http.Request) {
 		r.log.Printf("relay: member %s offline", id)
 		r.broadcastMachines()
 	}()
-
-	if !m.send(tunnel.Frame{T: tunnel.TAgentWelcome, V: tunnel.Version, MachineID: id}) {
-		return
-	}
 
 	go r.writeLoop(ctx, conn, m.out, m.done, func() { m.close("write failed") })
 

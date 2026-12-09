@@ -4,6 +4,11 @@ Notable changes per release. The release workflow lifts the section matching the
 pushed tag straight into the GitHub release notes, so keep the headings exactly
 `## <version>`.
 
+## Unreleased
+
+- **A machine that comes online is welcomed before any client can open a stream to it.** The relay put a member into its roster and only then queued `agent.welcome`; a client that opened a stream in that window put `open` ahead of the welcome, and the member read a routing frame while it was still waiting to be welcomed — so it dropped a link that was fine and reconnected. The welcome is now queued before the member is visible, which is the order the agent's handshake assumes. `TestStreamsAreIndependent` caught it on CI, where the window is easiest to hit.
+  — 机器上线时，先被欢迎，客户端才可能向它开流。relay 先把 member 公布进 roster，然后才把 `agent.welcome` 放进队列；在这个窗口里开流的客户端会让 `open` 排在 welcome 前面，而 member 在等欢迎时读到一帧路由，于是丢掉一条本来好好的链接再重连。现在 welcome 在 member 可见之前就排好，这正是 agent 握手假设的顺序。CI 上的 `TestStreamsAreIndependent` 抓到了它——那里这个窗口最容易撞上。
+
 ## 0.7.28
 
 **Shell integration: the standard three, not only our own**
