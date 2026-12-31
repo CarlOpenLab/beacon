@@ -151,8 +151,7 @@ func TestSessionPanelOffersWorkingShellControls(t *testing.T) {
 	}
 	settleTabs(t, w, 1)
 
-	// Closing the tab is ending the session: the row's menu carries the act, and
-	// the shell behind it stops rather than staying alive with no view.
+	id := w.activeTab().id
 	tt.Frame()
 	if err := tt.RightClick(w.activeTab().name()); err != nil {
 		t.Fatal(err)
@@ -160,21 +159,12 @@ func TestSessionPanelOffersWorkingShellControls(t *testing.T) {
 	if err := tt.ChooseMenuItem(locales.TabClose()); err != nil {
 		t.Fatal(err)
 	}
-	if got := waitSessions(f, 0); got != 0 {
-		t.Fatalf("closing the tab left %d live shells, want 0", got)
-	}
 	settleTabCount(t, w, 0)
-
-	// The same act from the row's ×: one more shell, then close it from the
-	// control the pointer finds on its row.
-	tt.Frame()
-	if err := tt.Click(locales.SessionNewOnMachine()); err != nil {
-		t.Fatalf("Click(新建标签页): %v", err)
+	if got := liveCount(f); got != 1 {
+		t.Fatalf("closing a view left %d live shells, want 1", got)
 	}
-	if got := waitSessions(f, 1); got != 1 {
-		t.Fatalf("the button left %d live shells, want 1", got)
-	}
-	drainFor(t, w, func() bool { return len(w.order) == 1 && w.tabs[w.order[0]].alive })
+	w.openOrSelect(machineLocal, id)
+	drainFor(t, w, func() bool { return len(w.order) == 1 && w.activeTab().held() })
 	tt.Frame()
 	// The row's × waits for the pointer, so the pointer goes to the row first,
 	// the way a hand would arrive on it.
@@ -188,8 +178,8 @@ func TestSessionPanelOffersWorkingShellControls(t *testing.T) {
 	if err := tt.Click(locales.TabCloseNamed(name)); err != nil {
 		t.Fatalf("click the row's close: %v; texts = %v", err, tt.Texts())
 	}
-	if got := waitSessions(f, 0); got != 0 {
-		t.Fatalf("the row's close left %d live shells, want 0", got)
+	if got := liveCount(f); got != 1 {
+		t.Fatalf("the row's close left %d live shells, want 1", got)
 	}
 	settleTabCount(t, w, 0)
 }
@@ -226,8 +216,6 @@ func TestAnEndedShellsRowOffersTheWayOut(t *testing.T) {
 		t.Errorf("the row's 关闭 left %d tabs, want the tab gone", len(w.order))
 	}
 
-	// A live shell with a tab is closed by the same item, which ends it; 结束 is
-	// reserved for a row that has no tab to close.
 	w2, _ := newTestShellWindow(t, "live")
 	w2.fleet = newTestFleet(t)
 	tb2 := w2.tabs[1]
@@ -241,8 +229,8 @@ func TestAnEndedShellsRowOffersTheWayOut(t *testing.T) {
 	if !strings.Contains(menu, locales.TabClose()) {
 		t.Fatalf("the close action is missing from the context menu: %q", menu)
 	}
-	if strings.Contains(menu, locales.TabEndProcess()) {
-		t.Fatalf("a row with a tab offers both close and end, which now do the same: %q", menu)
+	if !strings.Contains(menu, locales.TabEndProcess()) {
+		t.Fatalf("a live tab needs a separate end action: %q", menu)
 	}
 }
 

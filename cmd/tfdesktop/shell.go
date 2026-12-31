@@ -249,7 +249,11 @@ func (w *window) paneCard(c *ui.Context, pal *uitokens.Palette, tb *tab, focused
 			// background, so a full-screen program's color reaches the edges.
 			ui.Box(c).Grow(1).MinHeight(0).Children(func() {
 				view := terminal.View(c, tb.term).Fill()
-				if focused {
+				if focused && tb.find != nil {
+					if tb.findBar(c, pal) {
+						view.Focus()
+					}
+				} else if focused {
 					view.AutoFocus()
 				}
 				// A click on a terminal gives it the keyboard, which is how a

@@ -141,10 +141,7 @@ func TestTheLeaseButtonsAreOfferedByState(t *testing.T) {
 	}
 }
 
-// Closing a tab ends the shell. This is the behaviour a terminal is expected to
-// have: the view and the process behind it go together, and a shell nobody can
-// see does not keep running.
-func TestClosingATabEndsTheShell(t *testing.T) {
+func TestClosingATabDetachesAndCanReattach(t *testing.T) {
 	f := newTestFleet(t)
 	w, _ := newTestShellWindow(t)
 	w.fleet = f
@@ -158,11 +155,13 @@ func TestClosingATabEndsTheShell(t *testing.T) {
 	settleTabs(t, w, 1)
 	w.drain()
 
+	drainFor(t, w, func() bool { return tb.held() })
+	id := tb.id
 	w.closeTab(tb)
-
-	if got := waitSessions(f, 0); got != 0 {
-		t.Fatalf("closing the tab left %d live shells, want the shell ended", got)
-	}
+	drainFor(t, w, func() bool {
+		list := f.Hub().Sessions()
+		return len(list) == 1 && list[0].SessionID == id && list[0].Alive && list[0].Controller == "" && len(list[0].Viewers) == 0
+	})
 	if len(w.order) != 0 {
 		t.Fatalf("closing the tab left %d tabs, want none", len(w.order))
 	}
@@ -170,6 +169,8 @@ func TestClosingATabEndsTheShell(t *testing.T) {
 	if len(w.order) != 0 {
 		t.Fatal("a roster refresh reopened the dismissed terminal")
 	}
+	w.openOrSelect(machineLocal, id)
+	drainFor(t, w, func() bool { return w.activeTab() != nil && w.activeTab().id == id && w.activeTab().held() })
 }
 
 // 结束 kills the process and leaves the tab: the tab is where the shell's last

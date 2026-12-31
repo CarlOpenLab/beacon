@@ -177,10 +177,6 @@ func (w *window) insertSplit(on *tab, leaf *splitNode, side bool) {
 	w.noteLayout()
 }
 
-// closeTabOnScreen closes the tab that has the keyboard: ⌘W and the card's ×
-// both do it, whether the tab is a lone pane or one of a split. Closing is
-// ending: the tab leaves the strip, its pane leaves the layout, and the shell
-// behind it is ended on its machine.
 func (w *window) closeTabOnScreen() {
 	if w.split != nil && w.focus != nil && w.focus.leaf() {
 		w.closeTab(w.focus.tab)
@@ -351,10 +347,6 @@ func (w *window) leafOf(tb *tab) *splitNode {
 	return walk(w.split)
 }
 
-// detachTab takes a tab out of its workspace's layout, whether that workspace is
-// the one on screen or one put away. The tab itself is left to its caller: this
-// is the layout edit, not the close. closeTab ends the session first; the
-// cleanup paths call removeTab when there is nothing left to end.
 func (w *window) detachTab(tb *tab) {
 	if tb == nil || tb.ws == nil {
 		return

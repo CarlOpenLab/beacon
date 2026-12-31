@@ -72,6 +72,9 @@ func (w *window) inspectFields() []inspectField {
 		inspectField{label: locales.InspectCwd(), value: or(tb.cwd, "—")},
 		inspectField{label: locales.InspectExitCode(), value: exitText(tb)},
 	)
+	if s, ok := w.summaryOf(tb.machine, tb.id); ok && s.HasExit {
+		out = append(out, inspectField{label: locales.InspectCommandExit(), value: fmt.Sprint(s.ExitCode)})
+	}
 	return out
 }
 

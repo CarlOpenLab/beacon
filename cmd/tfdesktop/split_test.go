@@ -158,9 +158,7 @@ func TestShiftCmdDSplitsAboveAndBelow(t *testing.T) {
 	}
 }
 
-// ⌘W over a split closes the tab, and closing a tab ends its shell: the pane
-// leaves the window and the process stops on its machine.
-func TestClosingATabInASplitEndsItsShell(t *testing.T) {
+func TestClosingATabInASplitKeepsItsShell(t *testing.T) {
 	w, f := newSplitWindow(t)
 	openShell(t, w, f, testDir(t))
 
@@ -176,8 +174,8 @@ func TestClosingATabInASplitEndsItsShell(t *testing.T) {
 	tt.Frame()
 	drainFor(t, w, func() bool { return w.split == nil })
 
-	if got := waitSessions(f, 1); got != 1 {
-		t.Fatalf("closing the tab left %d live shells, want the one whose pane is still open", got)
+	if got := liveCount(f); got != 2 {
+		t.Fatalf("closing the tab left %d live shells, want both", got)
 	}
 	if len(w.order) != 1 {
 		t.Fatalf("closing the tab left %d tabs, want the one that is still open", len(w.order))

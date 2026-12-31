@@ -183,11 +183,33 @@
   "@tab_close": {
     "description": "The tab's close button and its row's menu item."
   },
-  "tab_close_tip": "关闭标签页（结束该会话的进程）",
+  "tab_close_tip": "仅关闭本端标签页，会话继续运行",
   "@tab_close_tip": {
-    "description": "The tab's close button, saying that it ends the session."
+    "description": "Close the local view without ending the session."
   },
-  "tab_close_named": "关闭 {name}（结束会话）",
+  "link_longer": "终端里有更长的地址，想打开哪一个？",
+  "@link_longer": {"description": "Confirm a possible continuation of a link."},
+  "link_full": "打开完整地址",
+  "@link_full": {"description": "Open the longer URL."},
+  "link_original": "打开原地址",
+  "@link_original": {"description": "Open the original link target."},
+  "link_copy": "复制完整地址",
+  "@link_copy": {"description": "Copy the longer URL."},
+  "link_failed": "无法打开或复制链接",
+  "@link_failed": {"description": "Link action failed."},
+  "terminal_find": "在终端中查找",
+  "@terminal_find": {"description": "Search the current terminal and scrollback."},
+  "find_previous": "上一处（Shift+Enter）",
+  "@find_previous": {"description": "Previous search result."},
+  "find_next": "下一处（Enter）",
+  "@find_next": {"description": "Next search result."},
+  "find_close": "关闭查找（Esc）",
+  "@find_close": {"description": "Dismiss search."},
+  "inspect_command_exit": "上一条命令退出码",
+  "@inspect_command_exit": {"description": "Last completed command, not the shell itself."},
+  "command_failed": "命令失败（退出码 {code}）",
+  "@command_failed": {"description": "Last command failure.", "placeholders": {"code": {"type": "int"}}},
+  "tab_close_named": "在本端关闭 {name}",
   "@tab_close_named": {
     "description": "The session row's close button, naming the shell.",
     "placeholders": {

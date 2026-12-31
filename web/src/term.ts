@@ -1,6 +1,6 @@
 import { Terminal, type ITerminalOptions, type ITheme } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
-import { WebLinksAddon } from '@xterm/addon-web-links'
+import { linksAt } from './links'
 import '@xterm/xterm/css/xterm.css'
 
 // The terminal's palette is the card's, on the terminal's own terms: the desktop draws
@@ -104,7 +104,7 @@ export function createTerminal(): TerminalBundle {
   const term = new Terminal({ ...BASE, theme: terminalTheme() })
   const fit = new FitAddon()
   term.loadAddon(fit)
-  term.loadAddon(new WebLinksAddon())
+  term.registerLinkProvider({ provideLinks: (y, callback) => callback(linksAt(term, y)) })
   return {
     term,
     fit,

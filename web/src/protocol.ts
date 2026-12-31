@@ -108,6 +108,9 @@ export interface Summary {
    * leaves it empty, and the client reads an empty one as idle.
    */
   status?: string
+  /** OSC 133 reports command completion separately from the shell's own exit. */
+  hasExit?: boolean
+  exitCode?: number
   /** A finish the person has not looked at yet. */
   unread?: boolean
   /** What the program said about its state, when it said anything. */

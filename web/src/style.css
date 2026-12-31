@@ -580,6 +580,10 @@ html.tf-row-dragging .tf-session .tf-kill {
    a surface: over a bright backdrop that grey falls under 2:1 and the line
    cannot be read. a07947e raised the column's other chrome for this; the
    session row's second line was missed. */
+.tf-session-path.failed {
+  color: var(--err);
+}
+
 .tf-session-path {
   min-height: 14px;
   overflow: hidden;

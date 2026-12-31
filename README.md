@@ -177,7 +177,8 @@ The desktop client is optimized for seamless keyboard navigation:
 | `⌘1` … `⌘9` | Switch directly to the N-th session |
 | `⌘⇧↩` / `Ctrl+Shift+Enter` | Zoom / toggle full-frame on the focused pane |
 | `⌘R` / `Ctrl+R` | Rename active session title |
-| `⌘W` / `Ctrl+W` | Close active pane (terminates process if last view) |
+| `⌘W` / `Ctrl+W` | Close active pane (keeps the session running) |
+| `⌘⇧F` / `Ctrl+Shift+F` | Find in terminal history; Enter / Shift+Enter moves between matches, Esc closes |
 
 *All shortcuts can be rebound in **Settings → Keyboard**.*
 
@@ -208,8 +209,8 @@ Beacon also monitors standard bell signals (`\a`), OSC 9 notifications, terminal
    Disconnecting (laptop lid closed, Wi-Fi dropped, browser closed) merely detaches the viewer. The process continues running safely on the host. Reattaching replays only the delta bytes missed.
 2. **Single Controller, Multiple Observers**  
    A terminal PTY has exactly one window size and one stdin stream. To prevent input races and resize thrashing between devices, only one client holds write/resize control at a time. Other clients act as synchronized read-only mirrors until granted or taking control.
-3. **Closing a Tab Ends its Process**  
-   Clicking `×` or pressing `⌘W` on the desktop terminates the shell process on the host machine. The browser client distinguishes between *Close View* (detaching) and *End Process* (killing).
+3. **Closing a tab only detaches this client**
+   Close the pane with × or the close shortcut and pick the session in the sidebar to resume it. To terminate the process for everyone, choose **End session** from the desktop row menu or use the web sidebar’s end button.
 
 ---
 

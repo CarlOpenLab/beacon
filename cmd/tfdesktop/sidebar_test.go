@@ -134,8 +134,6 @@ func TestATabRowKeepsItsCloseAndStateWithoutAClock(t *testing.T) {
 	if _, ok := nav.Find("5m"); ok {
 		t.Errorf("the tab row still shows its age: %v", nav.Texts())
 	}
-	// The close is the one act that ends a running shell, so it waits for the
-	// pointer; the row keeps its square, so the name does not move when it comes.
 	if _, ok := nav.Find(locales.TabCloseNamed("one")); ok {
 		t.Errorf("the tab row shows its close at rest: %v", nav.Texts())
 	}

@@ -48,6 +48,7 @@ var appActions = []action{
 	{"pane.up", locales.ActionPaneUp, "cmd+alt+up", func(w *window) { w.focusDirection("up") }},
 	{"pane.down", locales.ActionPaneDown, "cmd+alt+down", func(w *window) { w.focusDirection("down") }},
 
+	{"terminal.find", locales.TerminalFind, "cmd+shift+f", func(w *window) { w.startFind() }},
 	{"pane.close", locales.TabCloseTab, "cmd+w", func(w *window) { w.closeTabOnScreen() }},
 	{"session.refresh", locales.SessionRefresh, "f5", func(w *window) { w.refreshAll() }},
 

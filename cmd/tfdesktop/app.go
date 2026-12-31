@@ -1527,10 +1527,6 @@ func (w *window) kill(tb *tab) {
 // killSessionOn ends a shell this window may only be watching: a row of the
 // panel, with no tab behind it. It is the same act as kill, addressed by machine
 // and session id rather than by a tab.
-//
-// dismiss is the difference between 结束 and 关闭标签: a close that dismisses
-// asks the hub to tell every client to drop the tab too, so the machine this
-// shell runs on does not keep a dead tab after another device closed it.
 func (w *window) killSessionOn(machine, sessionID string, dismiss bool) {
 	if sessionID == "" {
 		return
@@ -1808,7 +1804,8 @@ func (w *window) watchTab(tb *tab, l *link, machine, sessionID string) {
 		// shell runs on, and its path is what the program receives. A text paste
 		// is written as a paste here, so that a program asking for paste events
 		// still gets it (see pasteText).
-		OnPaste: func(d transfer.Data) bool { return w.pasteInto(tb, d) },
+		OnPaste:  func(d transfer.Data) bool { return w.pasteInto(tb, d) },
+		OpenLink: func(link string) bool { return w.openTerminalLink(tb, link) },
 		// The screen lays out at the size the shell has, which is not always the
 		// size this pane is. A viewer is a window onto a screen that already
 		// exists: the replay it is fed was written for that screen's width, with
@@ -2006,32 +2003,18 @@ func (w *window) reattachMachineTabs(machine string, l *link) {
 	}
 }
 
-// closeTab is what every user-facing close does: the view goes and the session
-// is ended. A terminal tab and the shell behind it are one thing to the person
-// closing it, and a close that only stopped watching left a shell running that
-// they could not see — the one behaviour that made this client feel unlike a
-// terminal. Ending needs the lease, so kill claims it first, as 结束 always did.
-//
-// A tab whose shell has already ended, or one still waiting for its session id,
-// has nothing to end: it is only the view that goes.
 func (w *window) closeTab(tb *tab) {
-	if tb == nil {
+	if tb == nil || !w.hasTab(tb) {
 		return
 	}
-	if tb.id != "" && tb.alive {
-		// dismiss: the tab goes on every client, not only on this one. 结束 is
-		// the close that leaves the tab behind to show the last lines.
-		w.killSessionOn(tb.machine, tb.id, true)
+	if tb.alive && tb.sess != nil && tb.sess.link != nil {
+		if id := tb.sess.sessionID(); id != "" {
+			tb.sess.link.detach(id)
+		}
 	}
 	w.removeTab(tb)
 }
 
-// removeTab takes a tab away without touching its shell. It is the cleanup path
-// — a machine that went away, a session the hub no longer lists, a tab that was
-// already closed — not the user's close: closeTab ends the session first.
-// Nothing is sent here; the hub forgets a watcher when its session goes away,
-// and a detach would broadcast a session list that still holds a shell that is
-// on its way out.
 func (w *window) removeTab(tb *tab) {
 	key := -1
 	for k, t := range w.tabs {
@@ -2339,10 +2322,6 @@ func (h tabHandlers) Role(role, controller string, epoch uint64) {
 func (h tabHandlers) Exit(code int, dismiss bool) {
 	w := h.w
 	if dismiss {
-		// The tab close ended the process and said the tab goes with it: this
-		// window was only watching, so there is no last output to keep on its
-		// behalf — the person who closed the tab read it there. The killer's own
-		// tab is already off the strip, so its handler finds nothing to remove.
 		w.update(func() {
 			if tb := h.tab(); tb != nil {
 				w.removeTab(tb)
@@ -2482,6 +2461,7 @@ func dropID(ids []string, id string) []string {
 // goroutines, so they are guarded here; the terminal itself is used only from
 // the UI thread.
 type tab struct {
+	find *terminalFind
 	id   string
 	term *terminal.Terminal
 	conn *termConn
@@ -2768,10 +2748,6 @@ func programName(path string) string {
 	return base
 }
 
-// close releases the terminal and detaches the view. It does not end the
-// session: the user-facing closeTab sends the end first, and the cleanup paths
-// (a lost machine, a session the roster dropped) need the view gone without
-// touching a shell somebody else may still be watching.
 func (t *tab) close() {
 	if t.term != nil {
 		_ = t.term.Close()

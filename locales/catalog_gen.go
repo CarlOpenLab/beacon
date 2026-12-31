@@ -460,27 +460,181 @@ func (msgs Messages) TabClose() string {
 	return Catalog.Format(msgs.locale, "tab_close", nil)
 }
 
-// TabCloseTip says "关闭标签页（结束该会话的进程）"
+// TabCloseTip says "仅关闭本端标签页，会话继续运行"
 // in the language the app shows.
 //
-// The tab's close button, saying that it ends the session.
+// Close the local view without ending the session.
 func TabCloseTip() string { return In(i18n.Locale()).TabCloseTip() }
 
-// TabCloseTip says "关闭标签页（结束该会话的进程）"
+// TabCloseTip says "仅关闭本端标签页，会话继续运行"
 // in the language of msgs.
 //
-// The tab's close button, saying that it ends the session.
+// Close the local view without ending the session.
 func (msgs Messages) TabCloseTip() string {
 	return Catalog.Format(msgs.locale, "tab_close_tip", nil)
 }
 
-// TabCloseNamed says "关闭 {name}（结束会话）"
+// LinkLonger says "终端里有更长的地址，想打开哪一个？"
+// in the language the app shows.
+//
+// Confirm a possible continuation of a link.
+func LinkLonger() string { return In(i18n.Locale()).LinkLonger() }
+
+// LinkLonger says "终端里有更长的地址，想打开哪一个？"
+// in the language of msgs.
+//
+// Confirm a possible continuation of a link.
+func (msgs Messages) LinkLonger() string {
+	return Catalog.Format(msgs.locale, "link_longer", nil)
+}
+
+// LinkFull says "打开完整地址"
+// in the language the app shows.
+//
+// Open the longer URL.
+func LinkFull() string { return In(i18n.Locale()).LinkFull() }
+
+// LinkFull says "打开完整地址"
+// in the language of msgs.
+//
+// Open the longer URL.
+func (msgs Messages) LinkFull() string {
+	return Catalog.Format(msgs.locale, "link_full", nil)
+}
+
+// LinkOriginal says "打开原地址"
+// in the language the app shows.
+//
+// Open the original link target.
+func LinkOriginal() string { return In(i18n.Locale()).LinkOriginal() }
+
+// LinkOriginal says "打开原地址"
+// in the language of msgs.
+//
+// Open the original link target.
+func (msgs Messages) LinkOriginal() string {
+	return Catalog.Format(msgs.locale, "link_original", nil)
+}
+
+// LinkCopy says "复制完整地址"
+// in the language the app shows.
+//
+// Copy the longer URL.
+func LinkCopy() string { return In(i18n.Locale()).LinkCopy() }
+
+// LinkCopy says "复制完整地址"
+// in the language of msgs.
+//
+// Copy the longer URL.
+func (msgs Messages) LinkCopy() string {
+	return Catalog.Format(msgs.locale, "link_copy", nil)
+}
+
+// LinkFailed says "无法打开或复制链接"
+// in the language the app shows.
+//
+// Link action failed.
+func LinkFailed() string { return In(i18n.Locale()).LinkFailed() }
+
+// LinkFailed says "无法打开或复制链接"
+// in the language of msgs.
+//
+// Link action failed.
+func (msgs Messages) LinkFailed() string {
+	return Catalog.Format(msgs.locale, "link_failed", nil)
+}
+
+// TerminalFind says "在终端中查找"
+// in the language the app shows.
+//
+// Search the current terminal and scrollback.
+func TerminalFind() string { return In(i18n.Locale()).TerminalFind() }
+
+// TerminalFind says "在终端中查找"
+// in the language of msgs.
+//
+// Search the current terminal and scrollback.
+func (msgs Messages) TerminalFind() string {
+	return Catalog.Format(msgs.locale, "terminal_find", nil)
+}
+
+// FindPrevious says "上一处（Shift+Enter）"
+// in the language the app shows.
+//
+// Previous search result.
+func FindPrevious() string { return In(i18n.Locale()).FindPrevious() }
+
+// FindPrevious says "上一处（Shift+Enter）"
+// in the language of msgs.
+//
+// Previous search result.
+func (msgs Messages) FindPrevious() string {
+	return Catalog.Format(msgs.locale, "find_previous", nil)
+}
+
+// FindNext says "下一处（Enter）"
+// in the language the app shows.
+//
+// Next search result.
+func FindNext() string { return In(i18n.Locale()).FindNext() }
+
+// FindNext says "下一处（Enter）"
+// in the language of msgs.
+//
+// Next search result.
+func (msgs Messages) FindNext() string {
+	return Catalog.Format(msgs.locale, "find_next", nil)
+}
+
+// FindClose says "关闭查找（Esc）"
+// in the language the app shows.
+//
+// Dismiss search.
+func FindClose() string { return In(i18n.Locale()).FindClose() }
+
+// FindClose says "关闭查找（Esc）"
+// in the language of msgs.
+//
+// Dismiss search.
+func (msgs Messages) FindClose() string {
+	return Catalog.Format(msgs.locale, "find_close", nil)
+}
+
+// InspectCommandExit says "上一条命令退出码"
+// in the language the app shows.
+//
+// Last completed command, not the shell itself.
+func InspectCommandExit() string { return In(i18n.Locale()).InspectCommandExit() }
+
+// InspectCommandExit says "上一条命令退出码"
+// in the language of msgs.
+//
+// Last completed command, not the shell itself.
+func (msgs Messages) InspectCommandExit() string {
+	return Catalog.Format(msgs.locale, "inspect_command_exit", nil)
+}
+
+// CommandFailed says "命令失败（退出码 {code}）"
+// in the language the app shows.
+//
+// Last command failure.
+func CommandFailed(code int) string { return In(i18n.Locale()).CommandFailed(code) }
+
+// CommandFailed says "命令失败（退出码 {code}）"
+// in the language of msgs.
+//
+// Last command failure.
+func (msgs Messages) CommandFailed(code int) string {
+	return Catalog.Format(msgs.locale, "command_failed", map[string]any{"code": code})
+}
+
+// TabCloseNamed says "在本端关闭 {name}"
 // in the language the app shows.
 //
 // The session row's close button, naming the shell.
 func TabCloseNamed(name string) string { return In(i18n.Locale()).TabCloseNamed(name) }
 
-// TabCloseNamed says "关闭 {name}（结束会话）"
+// TabCloseNamed says "在本端关闭 {name}"
 // in the language of msgs.
 //
 // The session row's close button, naming the shell.

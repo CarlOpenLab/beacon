@@ -81,6 +81,8 @@ interface MachineView {
   online: boolean
   fleet: Fleet
   sessions: Summary[]
+  header?: HTMLElement
+  rows: Map<string, HTMLElement>
   host?: Host
   conn: ConnState
   /**
@@ -387,6 +389,10 @@ async function copyText(text: string): Promise<boolean> {
   return ok
 }
 
+function updateText(node: Element, text: string): void {
+  if (node.textContent !== text) node.textContent = text
+}
+
 export class App {
   private opts: AppOptions
   private relay?: RelayConnection
@@ -580,6 +586,7 @@ export class App {
       online: online ?? this.opts.mode === 'direct',
       fleet: new Fleet(this.makeHandlers(id), connector),
       sessions: [],
+      rows: new Map(),
       conn: 'offline',
     }
     mv.fleet.machineId = id
@@ -644,7 +651,7 @@ export class App {
         const mv = this.machine(machineId)
         if (!mv) return
         mv.sessions = list
-        this.renderFleet()
+        const summaries = new Map(list.map(s => [s.sessionId, s]))
         this.renderHero()
         // The status line names this machine's session count, so it is a
         // second reader of the list that just changed: a session created or
@@ -658,7 +665,7 @@ export class App {
         for (const tab of this.tabs) {
           if (tab.machineId !== machineId || !tab.sessionId) continue
           if (!tab.alive) continue
-          const summary = list.find((s) => s.sessionId === tab.sessionId)
+          const summary = summaries.get(tab.sessionId)
           if (!summary) continue
           tab.alive = summary.alive
           // The hub owns the title — a rename anywhere, or a clear, is what
@@ -683,12 +690,12 @@ export class App {
         if (tab) this.bind(tab, sessionId)
       },
       attached: (sessionId, session, _cursor, truncated) => {
-        let tab = this.findTab(machineId, sessionId)
+        const tab = this.findTab(machineId, sessionId)
         if (!tab) {
-          // Attached without a local create: someone asked for an existing session.
-          tab = this.openTab(machineId, sessionId)
+          // The tab can close before the attach reply reaches this client.
+          this.machine(machineId)?.fleet.detach(sessionId)
+          return
         }
-        this.bind(tab, sessionId)
         if (!session) return
         tab.alive = session.alive
         tab.title = session.title || basename(session.cwd) || sessionId
@@ -742,9 +749,6 @@ export class App {
       exited: (sessionId, code, dismiss) => {
         const tab = this.findTab(machineId, sessionId)
         if (!tab) return
-        // A tab close on another client ends the shell for everyone and says the
-        // tab goes too: keeping a dead pane here would leave the machine the
-        // shell ran on — and this phone — showing a tab nobody asked to keep.
         if (dismiss) {
           this.removeTab(tab)
           return
@@ -963,7 +967,7 @@ export class App {
     this.releaseBtn.hidden = true
 
     const actions = el('div', 'tf-card-actions')
-    this.cardClose = iconButton('tf-icon-btn tf-card-close', '关闭标签（结束背后的进程）', ICON.close, () => {
+    this.cardClose = iconButton('tf-icon-btn tf-card-close', '仅关闭本端标签，会话继续运行', ICON.close, () => {
       const tab = this.current()
       if (tab) this.closeTab(tab)
     })
@@ -1199,6 +1203,7 @@ export class App {
     row('cwd', s?.cwd ?? '—')
     row('尺寸', `${tab.bundle.term.cols}×${tab.bundle.term.rows}`)
     row('pid', s ? String(s.pid) : '—')
+    if (s?.hasExit) row('上一条命令退出码', String(s.exitCode ?? 0))
     row('控制端', s?.controller ?? '—', s?.controller ? undefined : '本端')
     row('机器', this.machineTitle(mv))
     if (this.multi) row('中继', this.opts.ws)
@@ -1525,6 +1530,7 @@ export class App {
       return
     }
     d.ghost?.remove()
+    d.row.classList.remove('tf-drag-slot')
     this.renderFleet()
   }
 
@@ -1552,8 +1558,8 @@ export class App {
     // which every way a drag can end asks for, brings the list up to date.
     if (this.rowDrag?.started) return
     const total = [...this.machines.values()].reduce((n, mv) => n + mv.sessions.length, 0)
-    this.sideCount.textContent = String(total)
-    this.fleetList.replaceChildren()
+    updateText(this.sideCount, String(total))
+    this.renderFoot()
 
     if (!this.machines.size) {
       const empty = el(
@@ -1567,45 +1573,54 @@ export class App {
         add.onclick = () => this.showEnroll()
         empty.append(document.createElement('br'), add)
       }
-      this.fleetList.append(empty)
-      this.renderFoot()
+      this.fleetList.replaceChildren(empty)
       return
     }
 
+    const nodes: HTMLElement[] = []
     for (const mv of this.orderedMachines()) {
       const folded = this.collapsed.has(mv.id)
-      const head = el('div', 'tf-machine')
-      if (mv.id === this.activeMachine) head.classList.add('active')
-      if (!mv.online) head.classList.add('off')
-      if (folded) head.classList.add('collapsed')
-      head.append(el('span', `tf-dot ${mv.online ? 'on' : 'off'}`))
-      head.append(el('span', 'tf-machine-name', this.machineTitle(mv)))
-      head.append(el('span', 'tf-machine-count', String(mv.sessions.length)))
-      const chev = el('span', 'tf-machine-chev')
-      chev.innerHTML = ICON.chevron
-      head.append(chev)
-      head.title = [
-        this.machineTitle(mv),
-        mv.online ? '在线' : '离线',
-        `${mv.sessions.length} 个会话`,
-        mv.host ? `${mv.host.platform}/${mv.host.arch}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
-      head.onclick = () => {
-        if (this.activeMachine === mv.id) {
-          if (folded) this.collapsed.delete(mv.id)
-          else this.collapsed.add(mv.id)
-        } else {
+      if (!mv.header) {
+        const head = el('div', 'tf-machine')
+        const chev = el('span', 'tf-machine-chev')
+        chev.innerHTML = ICON.chevron
+        head.append(el('span', 'tf-dot'), el('span', 'tf-machine-name'), el('span', 'tf-machine-count'), chev)
+        head.onclick = () => {
+          if (this.activeMachine === mv.id && !this.collapsed.has(mv.id)) this.collapsed.add(mv.id)
+          else this.collapsed.delete(mv.id)
           this.activeMachine = mv.id
-          this.collapsed.delete(mv.id)
+          this.renderFleet()
+          this.renderStatus()
+          this.renderHero()
         }
-        this.renderFleet()
-        this.renderStatus()
-        this.renderHero()
+        mv.header = head
       }
-      this.fleetList.append(head)
-      if (!folded) this.renderSessionsInto(this.fleetList, mv)
+      const head = mv.header
+      head.classList.toggle('active', mv.id === this.activeMachine)
+      head.classList.toggle('off', !mv.online)
+      head.classList.toggle('collapsed', folded)
+      const dot = head.querySelector('.tf-dot')!
+      dot.classList.toggle('on', mv.online)
+      dot.classList.toggle('off', !mv.online)
+      const title = this.machineTitle(mv)
+      updateText(head.querySelector('.tf-machine-name')!, title)
+      updateText(head.querySelector('.tf-machine-count')!, String(mv.sessions.length))
+      const tip = [title, mv.online ? '在线' : '离线', `${mv.sessions.length} 个会话`,
+        mv.host ? `${mv.host.platform}/${mv.host.arch}` : ''].filter(Boolean).join(' · ')
+      if (head.title !== tip) head.title = tip
+      nodes.push(head)
+      if (!folded) this.renderSessionsInto(nodes, mv)
+      else mv.rows.clear()
+    }
+    // Re-inserting an unchanged row would blur its active rename field.
+    const keep = new Set(nodes)
+    for (const old of Array.from(this.fleetList.children)) {
+      if (!keep.has(old as HTMLElement)) old.remove()
+    }
+    let cursor = this.fleetList.firstElementChild
+    for (const node of nodes) {
+      if (node === cursor) cursor = cursor.nextElementSibling
+      else this.fleetList.insertBefore(node, cursor)
     }
   }
 
@@ -1633,123 +1648,90 @@ export class App {
       .some((v) => String(v).toLowerCase().includes(this.filter))
   }
 
-  private renderSessionsInto(host: HTMLElement, mv: MachineView): void {
-    let shown = 0
+  private renderSessionsInto(nodes: HTMLElement[], mv: MachineView): void {
+    const rows = new Map<string, HTMLElement>()
+    const tabs = new Map(this.tabs.filter(t => t.machineId === mv.id).map(t => [t.sessionId, t]))
     for (const s of this.orderedSessions(mv)) {
-      if (!this.matchesFilter(s)) continue
-      shown++
-      const status = s.status || (!s.alive ? 'exited' : 'idle')
+      const existing = mv.rows.get(s.sessionId)
+      if (!this.matchesFilter(s) && !existing?.querySelector('input')) continue
+      const status = s.status || (s.alive ? 'idle' : 'exited')
       const unread = Boolean(s.unread)
-      const open = this.tabs.find((t) => t.machineId === mv.id && t.sessionId === s.sessionId)
+      const open = tabs.get(s.sessionId)
       const mine = open?.role === ROLE.controller
-
-      const row = el('div', 'tf-session')
-      row.dataset.sessionId = s.sessionId
-      row.dataset.machine = mv.id
-      if (open) row.classList.add('open')
-      if (open && open.key === this.activeKey) row.classList.add('active')
-      if (!s.alive) row.classList.add('dead')
-      // A shell the machine remembers is not a shell that ended: the row is an
-      // offer to open one in the same place, under the same id.
-      if (s.recoverable) row.classList.add('recoverable')
-      if (unread) row.classList.add('unread')
-      if (mine) row.classList.add('owned')
-      else if (s.controller) row.classList.add('readonly')
-
-      // The three things a person picks a shell by: what it is, where it
-      // stands, and how long it has run. The branch is in the tooltip: a
-      // third line made every row taller than the list can spare. The state
-      // glyph leads the row; the lease and the exit are words for the
-      // tooltip, not badges over the name — the glyph already says them.
-      row.append(statusGlyph(status, unread, 14))
-      const main = el('div', 'tf-session-main')
-      const name = el('span', 'tf-session-name', s.title || basename(s.cwd) || s.sessionId)
-      main.append(name)
-      // The path line keeps its place even when empty, so rows stay the same
-      // height and the text inside them does not move.
-      main.append(el('span', 'tf-session-path', rowPath(s)))
-      row.append(main)
-
-      // The trailing edge is one slot: the run time at rest, the × while the
-      // pointer is on the row. They take turns in the same place, so the time
-      // never moves when the close arrives and the close never squeezes it.
-      const tail = el('span', 'tf-session-tail')
-      const run = runTime(s)
-      if (run) tail.append(el('span', 'tf-session-run', run))
-      if (s.recoverable) {
-        const again = el('button', 'tf-reopen', '↻')
-        again.type = 'button'
-        again.title = '在这里重开一个 shell'
-        again.onclick = (ev) => {
+      let row = existing
+      if (!row) {
+        row = el('div', 'tf-session')
+        row.dataset.sessionId = s.sessionId
+        row.dataset.machine = mv.id
+        const main = el('div', 'tf-session-main')
+        main.append(el('span', 'tf-session-name'), el('span', 'tf-session-path'))
+        const tail = el('span', 'tf-session-tail')
+        tail.append(el('span', 'tf-session-run'))
+        row.append(statusGlyph(status, unread, 14), main, tail)
+        this.wireRowDrag(row, mv, s)
+      }
+      rows.set(s.sessionId, row)
+      nodes.push(row)
+      row.classList.toggle('open', Boolean(open))
+      row.classList.toggle('active', open?.key === this.activeKey)
+      row.classList.toggle('dead', !s.alive)
+      row.classList.toggle('recoverable', !!s.recoverable)
+      row.classList.toggle('unread', unread)
+      row.classList.toggle('owned', mine)
+      row.classList.toggle('readonly', !mine && !!s.controller)
+      row.classList.toggle('closable', s.alive)
+      const glyph = row.querySelector<HTMLElement>('.tf-glyph')!
+      if (glyph.dataset.state !== status || glyph.dataset.unread !== String(unread)) {
+        glyph.replaceWith(statusGlyph(status, unread, 14))
+      }
+      const name = row.querySelector<HTMLElement>('.tf-session-name')
+      const title = s.title || basename(s.cwd) || s.sessionId
+      if (name) updateText(name, title)
+      const path = row.querySelector('.tf-session-path')!
+      const failure = s.hasExit && s.exitCode ? '命令失败（退出码 ' + s.exitCode + '）' : ''
+      path.classList.toggle('failed', !!failure)
+      updateText(path, failure || rowPath(s))
+      const tail = row.querySelector('.tf-session-tail')!
+      updateText(tail.querySelector('.tf-session-run')!, runTime(s))
+      const action = s.recoverable ? 'tf-reopen' : s.alive ? 'tf-kill' : ''
+      let button = tail.querySelector('button')
+      if (button && button.className !== action) {
+        button.remove()
+        button = null
+      }
+      if (action) {
+        if (!button) {
+          button = el('button', action, s.recoverable ? '↻' : '■')
+          button.type = 'button'
+          button.title = s.recoverable ? '在这里重开一个 shell' : '结束该会话（终止主机上的进程）'
+          button.setAttribute('aria-label', button.title)
+          tail.append(button)
+        }
+        button.onclick = (ev) => {
           ev.stopPropagation()
-          this.reopenSession(mv, s)
+          if (s.recoverable) this.reopenSession(mv, s)
+          else this.killSession(mv, s)
         }
-        tail.append(again)
       }
-      if (s.alive) {
-        row.classList.add('closable')
-        const kill = el('button', 'tf-kill', '✕')
-        kill.type = 'button'
-        kill.title = '结束该会话（终止主机上的进程）'
-        kill.onclick = (ev) => {
-          ev.stopPropagation()
-          this.killSession(mv, s)
-        }
-        tail.append(kill)
+      const standing = s.recoverable ? '已结束 · 点开重开' : !s.alive ? '已退出'
+        : mine ? '控制中' : s.controller ? '只读 ' + s.controller : '无人控制'
+      const tip = [title, s.cwd, s.branch, s.sessionId, s.app ? 'app ' + s.app : '',
+        'pid ' + s.pid + ' · ' + s.cols + '×' + s.rows, standing, failure, s.message,
+        s.kind && !s.message ? kindLabel(s.kind) : ''].filter(Boolean).join('\n')
+      if (row.title !== tip) row.title = tip
+      row.onclick = (ev) => {
+        if (this.suppressRowClick || ev.target instanceof HTMLInputElement) return
+        if (s.recoverable) this.reopenSession(mv, s)
+        else this.attachOrFocus(mv.id, s.sessionId)
       }
-      row.append(tail)
-
-      const standing = s.recoverable
-        ? '已结束 · 点开重开'
-        : !s.alive
-        ? '已退出'
-        : mine
-          ? '控制中'
-          : s.controller
-            ? `只读 ${s.controller}`
-            : '无人控制'
-      row.title = [
-        s.title || basename(s.cwd) || s.sessionId,
-        s.cwd,
-        s.branch,
-        s.sessionId,
-        s.app ? `app ${s.app}` : '',
-        `pid ${s.pid} · ${s.cols}×${s.rows}`,
-        standing,
-        s.message,
-        s.kind && !s.message ? kindLabel(s.kind) : '',
-      ]
-        .filter(Boolean)
-        .join('\n')
-
-      row.onclick = () => {
-        if (this.suppressRowClick) return
-        // A row with nothing behind it opens a shell instead of attaching to
-        // one: attaching would only answer that the session does not exist.
-        if (s.recoverable) {
-          this.reopenSession(mv, s)
-          return
-        }
-        this.attachOrFocus(mv.id, s.sessionId)
-      }
-      // Every list on a Mac renames what it lists on a double-click. The hub
-      // keeps the title, so every client watching the shell reads it.
       row.ondblclick = (ev) => {
+        if (this.suppressRowClick || !name || (ev.target as Element).closest('button,input')) return
         ev.preventDefault()
-        if (this.suppressRowClick) return
         this.renameSession(mv, s, name)
       }
-      this.wireRowDrag(row, mv, s)
-      host.append(row)
     }
-
-    if (shown === 0) {
-      if (this.filter) {
-        host.append(el('div', 'tf-empty tf-nested', '没有匹配的会话'))
-      } else if (!mv.sessions.length) {
-        host.append(el('div', 'tf-empty tf-nested', '没有会话'))
-      }
-    }
+    mv.rows = rows
+    if (!rows.size) nodes.push(el('div', 'tf-empty tf-nested', this.filter ? '没有匹配的会话' : '没有会话'))
   }
 
   /**
@@ -1778,12 +1760,13 @@ export class App {
       done = true
       const title = input.value.trim()
       input.replaceWith(label)
-      if (commit && title && title !== s.title) {
-        s.title = title
+      const latest = mv.sessions.find(item => item.sessionId === s.sessionId)
+      if (commit && latest && title && title !== s.title && title !== latest.title) {
+        latest.title = title
         mv.fleet.rename(s.sessionId, title)
-        this.renderFleet()
         this.renderCard()
       }
+      this.renderFleet()
     }
     input.onkeydown = (ev) => {
       ev.stopPropagation()
@@ -1868,13 +1851,16 @@ export class App {
     const working = count('working')
     const done = count('idle')
 
+    const online = [...this.machines.values()].filter((mv) => mv.online).length
+    const counts = [waiting, working, done, online].join(':')
+    if (this.footStats.dataset.counts === counts) return
+    this.footStats.dataset.counts = counts
     this.footStats.replaceChildren()
     if (waiting + working + done === 0) {
       // Nothing wants attention: the foot says how the fleet stands, and a
       // click asks the roster again.
       const fleet = el('button', 'tf-foot-fleet') as HTMLButtonElement
       fleet.type = 'button'
-      const online = [...this.machines.values()].filter((mv) => mv.online).length
       fleet.append(el('span', `tf-dot ${online ? 'on' : 'off'}`))
       fleet.append(el('span', undefined, String(online)))
       fleet.title = `${online} 台机器在线 · 刷新`
@@ -2640,43 +2626,8 @@ export class App {
     this.syncComposer()
   }
 
-  /**
-   * Close the tab the way closing a tab closes in a terminal: the pane and the
-   * shell behind it go together — on every client, because the shell is shared.
-   *
-   * It asks first. On a phone the × is one thumb away from the shell, and the
-   * kill cannot be undone for anybody watching it; 结束 on a session row is the
-   * act that keeps the final output, so neither button is a quiet one.
-   *
-   * A tab whose shell has already ended, or one still waiting for its session
-   * id, has nothing to end: it is only the view that goes.
-   */
   private closeTab(tab: Tab): void {
-    const mv = this.machine(tab.machineId)
-    if (mv && tab.sessionId && tab.alive) {
-      const name = tab.title || tab.sessionId
-      const held = tab.role === ROLE.controller
-      if (
-        !window.confirm(
-          `关闭标签会结束 ${this.machineTitle(mv)} 上的「${name}」，对所有客户端都不可恢复。\n\n` +
-            (held ? '' : '需要先从当前控制者手中取得控制权。\n\n') +
-            '要关闭吗？',
-        )
-      ) {
-        return
-      }
-      // The claim comes before the close, exactly as the desktop's tab close
-      // does: the hub refuses a viewer's close, and a close that only a viewer
-      // asked for would leave the tab gone here and the shell running there.
-      if (!held) mv.fleet.claim(tab.sessionId, true)
-      mv.fleet.closeSession(tab.sessionId, true)
-      // The tab goes now, not when the exit frame comes back: the person who
-      // pressed × has decided, and a pane that lingers for a round trip invites
-      // a second press.
-      this.removeTab(tab)
-      return
-    }
-    if (tab.sessionId) mv?.fleet.detach(tab.sessionId)
+    if (tab.sessionId) this.fleetOf(tab)?.detach(tab.sessionId)
     this.removeTab(tab)
   }
 
@@ -2761,29 +2712,6 @@ export class App {
     }
   }
 
-  /**
-   * End a session: kill the process on its machine, for every client.
-   *
-   * This is one of four separate things a client can do to a shell, and the
-   * point of keeping them apart is that they answer different questions:
-   *
-   *   接管       take the lease from whoever holds it
-   *   释放       give the lease up, leaving the shell running
-   *   结束       kill the process, keeping the tab to read its last lines
-   *   关闭标签   kill the process and take the tab with it, on every client
-   *
-   * Ending needs control, and a client that does not hold the shell does not
-   * have it — so it claims first: stealing when someone else holds the lease,
-   * and simply claiming when nobody does. That is what "结束" means from a row
-   * the user is looking at, and it works because the close that follows carries
-   * no epoch: the hub checks that this client is the controller, which is the
-   * check that matters, rather than an epoch a claim has just moved.
-   *
-   * A client that already holds the shell skips the claim. The claim is a means
-   * to the end, not the end: the tab is left alone either way, because reading
-   * the shell's last output is the reason it is still there. That is the one
-   * thing 结束 does that the × does not.
-   */
   private killSession(mv: MachineView, session: Summary): void {
     const name = session.title || basename(session.cwd) || session.sessionId
     const mine = this.tabs.some(

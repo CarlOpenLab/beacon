@@ -74,7 +74,7 @@ type sessionEntry struct {
 	// end kills the process behind this shell, for every client. It is the row's
 	// own action, separate from picking the row and from closing the tab.
 	end func()
-	// close closes the tab this row is about and ends the session behind it.
+	// close detaches only this window.
 	// Empty for a row that has no tab of this window's; such a row uses end.
 	close func()
 	// dir is the directory a pane stands in, shown under the workspace's row
@@ -94,6 +94,7 @@ type sessionEntry struct {
 	// What the shell is doing, as the daemon last said: the five states, whether
 	// the user has looked at it since, what the program said about it, and when
 	// the state began. The zero value is a shell the list has not described.
+	failure string
 	status  string
 	unread  bool
 	message string
@@ -111,6 +112,9 @@ func (e sessionEntry) withSummary(sum protocol.Summary) sessionEntry {
 	e.status, e.unread, e.message, e.kind, e.progress, e.since =
 		sum.Status, sum.Unread, sum.Message, sum.Kind, sum.Progress, sum.Since
 	e.app = sum.App
+	if sum.HasExit && sum.ExitCode != 0 {
+		e.failure = locales.CommandFailed(sum.ExitCode)
+	}
 	e.recoverable = sum.Recoverable
 	return e.withFacts(sum)
 }
@@ -670,7 +674,7 @@ func (w *window) sessionRow(c *ui.Context, pal *uitokens.Palette, e sessionEntry
 		if hasSplit && len(e.panes) > 0 && e.panes[0].end != nil {
 			endFn = e.panes[0].end
 		}
-		if closeFn == nil && e.alive && endFn != nil {
+		if e.alive && endFn != nil {
 			if m.Item(locales.TabEndProcess()).Chosen() {
 				endFn()
 			}
@@ -748,7 +752,9 @@ func (w *window) rowFacts(c *ui.Context, pal *uitokens.Palette, e sessionEntry, 
 		// takes the primary ink the card header's path already takes: on a
 		// bright material the muted grey falls under 2:1 and the line cannot be
 		// read at all.
-		if path := rowPath(e); path != "" {
+		if e.failure != "" {
+			ui.Text(c, e.failure).FontSize(11).FixedLineHeight(14).SingleLine().Ellipsis("…").TextColor(c.Theme().Danger)
+		} else if path := rowPath(e); path != "" {
 			ui.Text(c, path).FontSize(11).FixedLineHeight(14).SingleLine().Ellipsis("…").
 				TextColor(pal.Text)
 		} else {
@@ -853,7 +859,7 @@ func (w *window) paneRow(c *ui.Context, pal *uitokens.Palette, e sessionEntry, l
 			e.close()
 		}
 		m.EditItems()
-		if e.close == nil && e.alive && e.end != nil {
+		if e.alive && e.end != nil {
 			if m.Item(locales.TabEndProcess()).Chosen() {
 				e.end()
 			}
@@ -961,6 +967,9 @@ func (w *window) sessionTooltip(e sessionEntry) string {
 	}
 	if e.branch != "" {
 		lines = append(lines, e.branch)
+	}
+	if e.failure != "" {
+		lines = append(lines, e.failure)
 	}
 	if e.app != "" {
 		lines = append(lines, "app "+e.app)
