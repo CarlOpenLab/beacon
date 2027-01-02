@@ -638,12 +638,38 @@ func (h *Hub) attach(c *client, s *session.Session, cursor int64) {
 	if cursor < 0 {
 		cursor = 0
 	}
+	// A client that is already watching keeps its role and only moves its
+	// cursor. For a new watcher, read and compress the replay before taking the
+	// hub's lock, the way flush does: a reconnect replays up to the whole ring —
+	// 1 MiB in sixty-four frames, each deflated — and holding h.mu through that
+	// stalled every other client of every session for as long as it took. An
+	// existing watcher's read stays under the lock so a concurrent flush cannot
+	// move its cursor while the bytes are being prepared.
+	h.mu.Lock()
+	w := h.watches[s.ID]
+	already := w != nil && (w.controller == c || w.hasViewer(c))
+	h.mu.Unlock()
+
+	var (
+		data      []byte
+		from      int64
+		truncated bool
+		pieces    []outPiece
+	)
+	if !already {
+		data, from, truncated = s.Ring().ReadFrom(cursor)
+		if len(data) > 0 {
+			pieces = outputPieces(from, data, c.deflate.Load())
+		}
+	}
+	next := from + int64(len(data))
+
 	// Somebody is looking at the session: whatever it was waiting to tell them
 	// has been told.
 	s.Viewed()
 
 	h.mu.Lock()
-	w := h.watches[s.ID]
+	w = h.watches[s.ID]
 	if w == nil {
 		w = &watch{lastInput: time.Now()}
 		h.watches[s.ID] = w
@@ -666,8 +692,13 @@ func (h *Hub) attach(c *client, s *session.Session, cursor int64) {
 		w.viewers = append(w.viewers, c)
 	}
 
-	data, from, truncated := s.Ring().ReadFrom(cursor)
-	next := from + int64(len(data))
+	if already {
+		data, from, truncated = s.Ring().ReadFrom(cursor)
+		next = from + int64(len(data))
+		if len(data) > 0 {
+			pieces = outputPieces(from, data, c.deflate.Load())
+		}
+	}
 	c.setCursor(s.ID, next)
 	// The serving side of a blank pane: this is the hub saying it sent the
 	// replay, and how much of it. A viewer that reports no bytes and a hub that
@@ -685,7 +716,7 @@ func (h *Hub) attach(c *client, s *session.Session, cursor int64) {
 		Truncated: truncated,
 	})
 	if len(data) > 0 {
-		c.sendPieces(s.ID, outputPieces(from, data, c.deflate.Load()), cursor, from)
+		c.sendPieces(s.ID, pieces, cursor, from)
 	}
 	role := roleMsg(s.ID, w.roleOf(c), w.controllerID(), w.epoch)
 	var peers []*client
@@ -699,6 +730,13 @@ func (h *Hub) attach(c *client, s *session.Session, cursor int64) {
 		p.send(roleMsg(s.ID, protocol.RoleViewer, c.id, w.epoch))
 	}
 	h.broadcastSessions()
+	// Output that landed between the read above and this watcher joining has
+	// no change signal left to carry it: whoever consumed the signal flushed
+	// before c was in the room. Deliver the gap now; the cursor keeps it from
+	// being sent twice.
+	if !already && s.Ring().End() > next {
+		h.flush(s)
+	}
 }
 
 func (h *Hub) handleDetach(c *client, id string) {
